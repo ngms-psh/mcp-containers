@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /tunnel
+    schedule: { interval: weekly }
+    groups: { tunnel: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directories: [/tunnel, /browser]
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }

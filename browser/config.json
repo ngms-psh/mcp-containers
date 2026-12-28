@@ -1,0 +1,12 @@
+{
+  "browser": {
+    "browserName": "chromium",
+    "isolated": true,
+    "launchOptions": {
+      "headless": true,
+      "proxy": { "server": "http://127.0.0.1:3128" },
+      "args": ["--webrtc-ip-handling-policy=disable_non_proxied_udp"]
+    },
+    "contextOptions": { "locale": "da-DK", "timezoneId": "Europe/Copenhagen" }
+  }
+}
