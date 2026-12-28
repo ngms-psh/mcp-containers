@@ -144,12 +144,18 @@ func TestAnOpenConnectionIsClosedWhenTheHomeNetworkGoesDown(t *testing.T) {
 	}
 	get(t, client, "http://side.dk/")
 
+	time.Sleep(5 * time.Second) // idle for so long that the network has been asked about
+
 	home.device.Close()
+	c.SetDeadline(time.Now().Add(20 * time.Second))
 	fmt.Fprint(c, "GET / HTTP/1.1\r\nHost: side.dk\r\n\r\n")
 
 	started := time.Now()
 	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
 		t.Errorf("the open connection gave %v", err)
+	}
+	if waited := time.Since(started); waited > 8*time.Second {
+		t.Errorf("the open connection took %s", waited)
 	}
 	if status, _ := get(t, client, "http://side.dk/"); status != 502 {
 		t.Errorf("a page over an old connection gave %d", status)

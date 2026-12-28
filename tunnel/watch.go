@@ -6,7 +6,8 @@ import (
 	"time"
 )
 
-// Connections are watched once nothing has arrived for a while, and then asked about less often.
+// When nothing has arrived for a while, the network is asked about, and then again as soon as
+// something is sent. Connections that are only open are asked about less often.
 const (
 	quietBeforeProbe = 3 * time.Second
 	betweenProbes    = 10 * time.Second
@@ -20,6 +21,7 @@ type watch struct {
 	mu      sync.Mutex
 	open    map[*watched]bool
 	arrived time.Time // when something last came through the tunnel, or a connection was opened
+	sent    time.Time
 }
 
 type watched struct {
@@ -58,6 +60,12 @@ func (w *watch) quiet() bool {
 	return len(w.open) > 0 && time.Since(w.arrived) > quietBeforeProbe
 }
 
+func (w *watch) sentSince(t time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sent.After(t)
+}
+
 func (w *watch) closeAll() {
 	w.mu.Lock()
 	var all []*watched
@@ -73,21 +81,21 @@ func (w *watch) closeAll() {
 func (w *watch) run(stopped <-chan struct{}) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	var next time.Time
+	var probed time.Time
 	for {
 		select {
 		case <-stopped:
 			return
 		case <-tick.C:
 		}
-		if !w.quiet() || time.Now().Before(next) {
+		if !w.quiet() || time.Since(probed) < betweenProbes && !w.sentSince(probed) {
 			continue
 		}
+		probed = time.Now()
 		// Something can arrive during the probe, and then the network is up after all.
 		if up := w.up(); !up && w.quiet() {
 			w.closeAll()
 		}
-		next = time.Now().Add(betweenProbes)
 	}
 }
 
@@ -97,6 +105,13 @@ func (c *watched) Read(p []byte) (int, error) {
 		c.by.heard()
 	}
 	return n, err
+}
+
+func (c *watched) Write(p []byte) (int, error) {
+	c.by.mu.Lock()
+	c.by.sent = time.Now()
+	c.by.mu.Unlock()
+	return c.Conn.Write(p)
 }
 
 func (c *watched) CloseWrite() error { return closeWrite(c.Conn) }
