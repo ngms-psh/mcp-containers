@@ -5,7 +5,8 @@ An HTTP proxy that sends everything through a home network over WireGuard. It ru
 - One client of the WireGuard server for each running container. Two with the same key interrupt each other.
 - Names are looked up through the tunnel, by [Quad9](https://www.quad9.net). Only the address of the home network itself is looked up outside it.
 - Only public IPv4 addresses are reached, on port 80, 443 and from 1024 up. The home's own public address is refused. The address that was checked is the one connected to.
-- If the home network is down, nothing goes another way. A page fails after 6 seconds, and an open connection is closed.
+- If the home network is down, nothing goes another way. A page fails after 6 seconds, and connections that are already open are closed.
+- The address of the home network is looked up once, when the container starts. Start it again if the address changes.
 - Nothing about the sites is logged.
 
 It is a userspace program and needs no special rights.

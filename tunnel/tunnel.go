@@ -19,10 +19,10 @@ import (
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
-// A page must fail within a few seconds when the home network is down. The caller then asks for the
-// status before it tells the listener.
+// A page must fail within a few seconds when the home network is down.
 const (
 	dialTimeout   = 6 * time.Second
+	lookupTimeout = 2 * time.Second // then once more, because a lost packet is not sent again
 	statusTimeout = 4 * time.Second
 )
 
@@ -31,7 +31,6 @@ type Tunnel struct {
 	device  *device.Device
 	network *netstack.Net
 	own     []netip.Addr
-	probe   netip.Addr // a server that always answers when the home network is up
 	forward *httputil.ReverseProxy
 	watch   *watch
 	stopped chan struct{}
@@ -43,7 +42,7 @@ func Open(ctx context.Context, c *Config) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	tun, network, err := netstack.CreateNetTUN([]netip.Addr{c.address}, c.DNS, 1420)
+	tun, network, err := netstack.CreateNetTUN([]netip.Addr{c.address}, dnsServers, 1420)
 	if err != nil {
 		return nil, err
 	}
@@ -59,12 +58,12 @@ func Open(ctx context.Context, c *Config) (*Tunnel, error) {
 		dev.Close()
 		return nil, errors.New("WireGuard did not start")
 	}
-	t := &Tunnel{device: dev, network: network, own: c.Own, probe: c.DNS[0], stopped: make(chan struct{})}
-	t.watch = &watch{probe: func() bool { return t.up(context.Background()) }, quiet: 3 * time.Second}
+	t := &Tunnel{device: dev, network: network, own: c.Own, stopped: make(chan struct{})}
+	t.watch = &watch{up: func() bool { return t.up(context.Background()) }}
 	go t.watch.run(t.stopped)
 	t.forward = &httputil.ReverseProxy{
 		Rewrite:      func(*httputil.ProxyRequest) {},
-		Transport:    &http.Transport{DialContext: t.dial, DisableCompression: true},
+		Transport:    &http.Transport{DialContext: t.dial, DisableCompression: true, IdleConnTimeout: 30 * time.Second},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) { refuse(w, err) },
 	}
 	return t, nil
@@ -89,7 +88,7 @@ func (t *Tunnel) dial(ctx context.Context, _, address string) (net.Conn, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	found, err := t.network.LookupContextHost(ctx, host)
+	found, err := t.lookup(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -146,12 +145,32 @@ func (t *Tunnel) status(w http.ResponseWriter, r *http.Request) {
 func (t *Tunnel) up(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	c, err := t.network.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(t.probe, 53))
-	if err != nil {
-		return false
+	answers := make(chan error, len(dnsServers))
+	for _, server := range dnsServers { // one of them is enough
+		go func() {
+			c, err := t.network.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(server, 53))
+			if err == nil {
+				c.Close()
+			}
+			answers <- err
+		}()
 	}
-	c.Close()
-	return true
+	for range dnsServers {
+		if <-answers == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Tunnel) lookup(ctx context.Context, host string) ([]string, error) {
+	first, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	found, err := t.network.LookupContextHost(first, host)
+	if first.Err() != nil {
+		return t.network.LookupContextHost(ctx, host)
+	}
+	return found, err
 }
 
 // pass connects the browser with the site and moves the encrypted bytes without reading them.
@@ -182,7 +201,5 @@ func (t *Tunnel) pass(w http.ResponseWriter, r *http.Request) {
 
 func move(to net.Conn, from io.Reader) {
 	io.Copy(to, from)
-	if half, ok := to.(interface{ CloseWrite() error }); ok {
-		half.CloseWrite()
-	}
+	closeWrite(to)
 }

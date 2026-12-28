@@ -6,15 +6,20 @@ import (
 	"time"
 )
 
+// Connections are watched once nothing has arrived for a while, and then asked about less often.
+const (
+	quietBeforeProbe = 3 * time.Second
+	betweenProbes    = 10 * time.Second
+)
+
 // watch closes the open connections when the home network has gone down. Otherwise a browser waits
-// for a long time on a connection it has used before.
+// for a long time on a connection it already has.
 type watch struct {
-	probe func() bool // whether the home network is up
-	quiet time.Duration
+	up func() bool
 
 	mu      sync.Mutex
 	open    map[*watched]bool
-	waiting time.Time // when something was sent that nothing has answered yet
+	arrived time.Time // when something last came through the tunnel, or a connection was opened
 }
 
 type watched struct {
@@ -30,69 +35,80 @@ func (w *watch) add(c net.Conn) net.Conn {
 	}
 	out := &watched{c, w}
 	w.open[out] = true
+	w.arrived = time.Now()
 	return out
 }
 
-// run looks once a second until stopped.
-func (w *watch) run(stopped <-chan struct{}) {
-	for tick := time.NewTicker(time.Second); ; {
-		select {
-		case <-stopped:
-			tick.Stop()
-			return
-		case <-tick.C:
-		}
-		w.mu.Lock()
-		silent := !w.waiting.IsZero() && time.Since(w.waiting) > w.quiet
-		w.mu.Unlock()
-		if !silent {
-			continue
-		}
-		up := w.probe()
-		w.mu.Lock()
-		w.waiting = time.Time{}
-		var dead []*watched
-		for c := range w.open {
-			if !up {
-				dead = append(dead, c)
-			}
-		}
-		w.mu.Unlock()
-		for _, c := range dead {
-			c.Close()
-		}
+func (w *watch) remove(c *watched) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.open, c)
+}
+
+func (w *watch) heard() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.arrived = time.Now()
+}
+
+// quiet says whether something is open and nothing has arrived since the pause began.
+func (w *watch) quiet() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.open) > 0 && time.Since(w.arrived) > quietBeforeProbe
+}
+
+func (w *watch) closeAll() {
+	w.mu.Lock()
+	var all []*watched
+	for c := range w.open {
+		all = append(all, c)
+	}
+	w.mu.Unlock()
+	for _, c := range all {
+		c.Close()
 	}
 }
 
-func (c *watched) Write(p []byte) (int, error) {
-	c.by.mu.Lock()
-	if c.by.waiting.IsZero() {
-		c.by.waiting = time.Now()
+func (w *watch) run(stopped <-chan struct{}) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var next time.Time
+	for {
+		select {
+		case <-stopped:
+			return
+		case <-tick.C:
+		}
+		if !w.quiet() || time.Now().Before(next) {
+			continue
+		}
+		// Something can arrive during the probe, and then the network is up after all.
+		if up := w.up(); !up && w.quiet() {
+			w.closeAll()
+		}
+		next = time.Now().Add(betweenProbes)
 	}
-	c.by.mu.Unlock()
-	return c.Conn.Write(p)
 }
 
 func (c *watched) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		c.by.mu.Lock()
-		c.by.waiting = time.Time{}
-		c.by.mu.Unlock()
+		c.by.heard()
 	}
 	return n, err
 }
 
-func (c *watched) CloseWrite() error {
-	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+func (c *watched) CloseWrite() error { return closeWrite(c.Conn) }
+
+func (c *watched) Close() error {
+	c.by.remove(c)
+	return c.Conn.Close()
+}
+
+func closeWrite(c net.Conn) error {
+	if half, ok := c.(interface{ CloseWrite() error }); ok {
 		return half.CloseWrite()
 	}
 	return nil
-}
-
-func (c *watched) Close() error {
-	c.by.mu.Lock()
-	delete(c.by.open, c)
-	c.by.mu.Unlock()
-	return c.Conn.Close()
 }

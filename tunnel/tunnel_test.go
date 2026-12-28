@@ -158,3 +158,35 @@ func TestAnOpenConnectionIsClosedWhenTheHomeNetworkGoesDown(t *testing.T) {
 		t.Errorf("it took %s", waited)
 	}
 }
+
+func TestAPageThatStopsHalfwayFailsOnlyWhenTheHomeNetworkIsDown(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		t.Run(fmt.Sprintf("down=%v", down), func(t *testing.T) {
+			t.Parallel()
+			home := newHome(t, map[string][]string{"side.dk.": {site}})
+			client := proxyTo(t, home.config)
+			response, err := client.Get("http://side.dk/slow")
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := make([]byte, 6)
+			if _, err := io.ReadFull(response.Body, first); err != nil {
+				t.Fatal(err)
+			}
+			if down {
+				home.device.Close()
+			}
+			started := time.Now()
+			rest, err := io.ReadAll(response.Body)
+			if down && err == nil {
+				t.Error("half a page was taken for a whole one")
+			}
+			if !down && (err != nil || string(rest) != "last") {
+				t.Errorf("a slow page gave %q and %v", rest, err)
+			}
+			if waited := time.Since(started); waited > 12*time.Second {
+				t.Errorf("it took %s", waited)
+			}
+		})
+	}
+}

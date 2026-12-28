@@ -88,6 +88,13 @@ func newHome(t *testing.T, names map[string][]string) *home {
 		t.Fatal(err)
 	}
 	go http.Serve(web, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" { // sends the first part at once and the rest after a while
+			io.WriteString(w, "first ")
+			w.(http.Flusher).Flush()
+			time.Sleep(9 * time.Second)
+			io.WriteString(w, "last")
+			return
+		}
 		if r.URL.Path == "/redirect" {
 			http.Redirect(w, r, r.URL.Query().Get("to"), http.StatusFound)
 			return

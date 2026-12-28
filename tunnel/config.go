@@ -18,12 +18,11 @@ type Config struct {
 	endpoint                            string // host:port of the home network
 
 	Own []netip.Addr // the public addresses of the home network itself. Denied, like private ones.
-	DNS []netip.Addr // asked through the tunnel
 }
 
-// Quad9 is based in Switzerland and keeps no addresses. The questions come from the home network,
+// The DNS servers asked through the tunnel. Quad9 is based in Switzerland and keeps no addresses. The questions come from the home network,
 // so sites answer as they would there.
-var defaultDNS = []netip.Addr{netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("149.112.112.112")}
+var dnsServers = []netip.Addr{netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("149.112.112.112")}
 
 // ParseConfig reads a WireGuard file with one interface and one peer. Only the fields named here
 // are used. DNS and AllowedIPs in the file are ignored.
@@ -43,7 +42,7 @@ func ParseConfig(file string) (*Config, error) {
 			fields[section+"."+strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
 		}
 	}
-	c := &Config{DNS: defaultDNS, endpoint: fields["peer.endpoint"]}
+	c := &Config{endpoint: fields["peer.endpoint"]}
 	for _, k := range []struct {
 		name     string
 		to       *[]byte
@@ -78,7 +77,7 @@ func ParseConfig(file string) (*Config, error) {
 	return c, nil
 }
 
-// findHome looks up the home network. This is the only name looked up outside the tunnel.
+// findHome looks up the home network and adds its addresses to Own. This is the only name looked up outside the tunnel.
 func (c *Config) findHome(ctx context.Context) (netip.AddrPort, error) {
 	host, port, _ := net.SplitHostPort(c.endpoint)
 	number, err := net.DefaultResolver.LookupPort(ctx, "udp", port)
