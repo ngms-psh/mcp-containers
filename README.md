@@ -1,0 +1,30 @@
+# mcp-containers
+
+Container images for MCP servers that we host ourselves. GitHub Actions builds each image and publishes it to GitHub Container Registry, and it is deployed by its digest.
+
+No server has been added yet.
+
+## Layout
+
+Each server has its own folder with:
+
+- a `Dockerfile`
+- the server's version, pinned with a lockfile
+- the original license text of the server and of anything copied from it, which is also included in the image
+- our own code for that server, if any
+
+## This repository is public
+
+Never commit any of these, and never build them into an image or print them in a build log:
+
+- passwords, tokens, API keys or certificates
+- names, phone numbers, email addresses, postal addresses or health data
+- names of cloud tenants, subscriptions or resources
+
+Configuration is given to the container when it runs. Secrets come from the server's own key vault. Tests use made-up data.
+
+Commits must use a `noreply` address. Merging a pull request on GitHub writes the account's address into the commit unless [Keep my email addresses private](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) is on.
+
+## License
+
+The third-party servers keep their own licenses, found in their folders. No license has been chosen for our own code yet.
