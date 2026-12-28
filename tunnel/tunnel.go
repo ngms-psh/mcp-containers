@@ -1,0 +1,188 @@
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"slices"
+	"strconv"
+	"time"
+
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+// A page must fail within a few seconds when the home network is down. The caller then asks for the
+// status before it tells the listener.
+const (
+	dialTimeout   = 6 * time.Second
+	statusTimeout = 4 * time.Second
+)
+
+// Tunnel is an HTTP proxy. Everything it is asked for goes through the home network.
+type Tunnel struct {
+	device  *device.Device
+	network *netstack.Net
+	own     []netip.Addr
+	probe   netip.Addr // a server that always answers when the home network is up
+	forward *httputil.ReverseProxy
+	watch   *watch
+	stopped chan struct{}
+}
+
+// Open connects to the home network in the background. Nothing goes another way if it is down.
+func Open(ctx context.Context, c *Config) (*Tunnel, error) {
+	home, err := c.findHome(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tun, network, err := netstack.CreateNetTUN([]netip.Addr{c.address}, c.DNS, 1420)
+	if err != nil {
+		return nil, err
+	}
+	// The log of the device can name addresses, so it is silent.
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	settings := fmt.Sprintf(
+		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n",
+		hex.EncodeToString(c.privateKey), hex.EncodeToString(c.publicKey), home)
+	if c.presharedKey != nil {
+		settings += fmt.Sprintf("preshared_key=%s\n", hex.EncodeToString(c.presharedKey))
+	}
+	if dev.IpcSet(settings) != nil || dev.Up() != nil { // the error can repeat the settings
+		dev.Close()
+		return nil, errors.New("WireGuard did not start")
+	}
+	t := &Tunnel{device: dev, network: network, own: c.Own, probe: c.DNS[0], stopped: make(chan struct{})}
+	t.watch = &watch{probe: func() bool { return t.up(context.Background()) }, quiet: 3 * time.Second}
+	go t.watch.run(t.stopped)
+	t.forward = &httputil.ReverseProxy{
+		Rewrite:      func(*httputil.ProxyRequest) {},
+		Transport:    &http.Transport{DialContext: t.dial, DisableCompression: true},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) { refuse(w, err) },
+	}
+	return t, nil
+}
+
+func (t *Tunnel) Close() {
+	close(t.stopped)
+	t.device.Close()
+}
+
+func (t *Tunnel) dial(ctx context.Context, _, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, err
+	}
+	if !portAllowed(uint16(number)) {
+		return nil, errDenied
+	}
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	found, err := t.network.LookupContextHost(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	// The checked address is the one connected to, so a second lookup cannot give another answer.
+	var ip netip.Addr
+	if len(found) == 0 {
+		return nil, errors.New("no address")
+	}
+	for _, a := range found {
+		if ip, err = netip.ParseAddr(a); err != nil || !isPublic(ip) || slices.Contains(t.own, ip) {
+			return nil, errDenied
+		}
+	}
+	c, err := t.network.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(ip, uint16(number)))
+	if err != nil {
+		return nil, err
+	}
+	return t.watch.add(c), nil
+}
+
+// errDenied means that the address is not on the public internet, or is the home network itself.
+var errDenied = errors.New("denied")
+
+func refuse(w http.ResponseWriter, err error) {
+	if errors.Is(err, errDenied) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	w.WriteHeader(http.StatusBadGateway)
+}
+
+func (t *Tunnel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodConnect:
+		t.pass(w, r)
+	case r.URL.Hostname() == "tunnel.invalid":
+		t.status(w, r)
+	default:
+		t.forward.ServeHTTP(w, r)
+	}
+}
+
+// status answers http://tunnel.invalid/status, a name that never exists on the internet. The browser
+// sees the same error for a site that is down and a home network that is down. This tells which.
+func (t *Tunnel) status(w http.ResponseWriter, r *http.Request) {
+	if !t.up(r.Context()) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, "down")
+		return
+	}
+	io.WriteString(w, "up")
+}
+
+func (t *Tunnel) up(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	c, err := t.network.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(t.probe, 53))
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// pass connects the browser with the site and moves the encrypted bytes without reading them.
+func (t *Tunnel) pass(w http.ResponseWriter, r *http.Request) {
+	site, err := t.dial(r.Context(), "tcp", r.Host)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	defer site.Close()
+	browser, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	defer browser.Close()
+	if _, err := io.WriteString(browser, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		move(site, buffered)
+		close(done)
+	}()
+	move(browser, site)
+	<-done
+}
+
+func move(to net.Conn, from io.Reader) {
+	io.Copy(to, from)
+	if half, ok := to.(interface{ CloseWrite() error }); ok {
+		half.CloseWrite()
+	}
+}

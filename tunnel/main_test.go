@@ -1,0 +1,92 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func program(t *testing.T, env ...string) (*exec.Cmd, *bytes.Buffer) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tunnel")
+	if out, err := exec.Command("go", "build", "-o", path, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var said bytes.Buffer
+	cmd := exec.Command(path)
+	cmd.Env, cmd.Stdout, cmd.Stderr = env, &said, &said
+	return cmd, &said
+}
+
+func TestTheProgramServesTheBrowserAndLogsNoAddresses(t *testing.T) {
+	t.Parallel()
+	home := newHome(t, map[string][]string{"side.dk.": {site}})
+	listen := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	cmd, said := program(t, "WIREGUARD_CONFIG="+home.config, "LISTEN="+listen)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &url.URL{Scheme: "http", Host: listen}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}, Timeout: 10 * time.Second}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if r, err := client.Get(statusPage); err == nil {
+			r.Body.Close()
+			break
+		} else if time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
+
+	if status, _ := get(t, client, "http://side.dk/privat"); status != 200 {
+		t.Errorf("got %d", status)
+	}
+	get(t, client, "http://findes-ikke.dk/privat")
+	get(t, client, "http://127.0.0.1/privat")
+
+	cmd.Process.Signal(os.Interrupt)
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the program did not stop cleanly: %v", err)
+	}
+	if got := said.String(); got != "ready\n" {
+		t.Errorf("the log is %q", got)
+	}
+}
+
+func TestABadFileIsRefusedWithoutRepeatingIt(t *testing.T) {
+	t.Parallel()
+	const good = "[Interface]\nPrivateKey = aGVtbWVsaWdoZW1tZWxpZ2hlbW1lbGlnaGVtbWVsaWc=\nAddress = 192.168.30.2/32\n" +
+		"[Peer]\nPublicKey = aGVtbWVsaWdoZW1tZWxpZ2hlbW1lbGlnaGVtbWVsaWc=\nEndpoint = 192.0.2.7:51820\n"
+	if _, err := ParseConfig(good); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		"", "HEMMELIG", good + good,
+		strings.Replace(good, "PrivateKey = a", "PrivateKey = HEMMELIG", 1),
+		strings.Replace(good, "PrivateKey", "Private", 1),
+		strings.Replace(good, "192.168.30.2/32", "HEMMELIG", 1),
+		strings.Replace(good, "192.0.2.7:51820", "HEMMELIG", 1),
+		good + "PresharedKey = HEMMELIG\n",
+	} {
+		_, err := ParseConfig(bad)
+		if err == nil {
+			t.Errorf("accepted %q", bad)
+		} else if strings.Contains(err.Error(), "HEMMELIG") || strings.Contains(err.Error(), "aGVtb") {
+			t.Errorf("repeated the file: %v", err)
+		}
+	}
+
+	cmd, said := program(t, "WIREGUARD_CONFIG=HEMMELIG")
+	if cmd.Run() == nil {
+		t.Error("started with a bad file")
+	}
+	if got := said.String(); got == "" || strings.Contains(got, "HEMMELIG") {
+		t.Errorf("the log is %q", got)
+	}
+}

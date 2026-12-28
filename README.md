@@ -1,8 +1,11 @@
 # mcp-containers
 
-Container images for MCP servers that we host ourselves. GitHub Actions builds each image and publishes it to GitHub Container Registry, and it is deployed by its digest.
+Container images for MCP servers that we host ourselves, and for what they need to run. GitHub Actions builds each image and publishes it to GitHub Container Registry, and it is deployed by its digest.
 
-No server has been added yet.
+| Image | |
+| --- | --- |
+| [`tunnel`](tunnel) | Sends the traffic of a browser through a home network over WireGuard |
+| [`browser`](browser) | Microsoft's browser with an MCP server, which only reaches the internet through the tunnel |
 
 ## Layout
 
