@@ -1,0 +1,124 @@
+"""handle-mcp over HTTP, with the store's login from a key vault.
+
+Entra ID stands in front of the container, so everyone who gets this far may use the tools. Only
+the tools in TOOLS exist here. None of them can order or pay.
+"""
+
+import json
+import logging
+import os
+import time
+
+import httpx
+import uvicorn
+from handle_mcp import app
+from handle_mcp.server import mcp
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
+
+TOOLS = {"search_products", "get_cart", "set_cart_quantities"}
+VAULT = os.environ.get("VAULT_URL", "").rstrip("/")
+STORES = [s for s in os.environ.get("HANDLE_STORES", "").split(",") if s]
+AGAIN = 60  # seconds before a login is read again, so a new password works right away
+
+log = logging.getLogger("groceries")
+
+
+class Logins:
+    """The logins, which handle-mcp reads from the environment of this process."""
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        self._client, self._read, self._token, self._until = client, 0.0, "", 0.0
+
+    async def refresh(self) -> None:
+        if not VAULT or self._read and time.monotonic() - self._read < AGAIN:
+            return
+        for store in STORES:
+            login = await self._secret(store)
+            names = [f"HANDLE_{store.upper()}_{part}" for part in ("EMAIL", "PASSWORD")]
+            if login != [os.environ.get(name, "") for name in names]:
+                os.environ.update(zip(names, login, strict=True))
+                app._instances.pop(store, None)  # it is still logged in with the old one
+        self._read = time.monotonic()
+
+    async def _secret(self, store: str) -> list[str]:
+        """Empty when there is no login. Saved as JSON, so both parts change at the same time."""
+        answer = await self._client.get(
+            f"{VAULT}/secrets/{store}",
+            params={"api-version": "7.4"},
+            headers={"Authorization": f"Bearer {await self._access()}"},
+        )
+        if answer.status_code == 404:
+            return ["", ""]
+        answer.raise_for_status()
+        try:
+            login = json.loads(answer.json()["value"])
+            return [str(login["email"]), str(login["password"])]
+        except (ValueError, KeyError, TypeError):  # the login has been deleted
+            return ["", ""]
+
+    async def _access(self) -> str:
+        if time.time() > self._until - 300:
+            answer = await self._client.get(
+                os.environ["IDENTITY_ENDPOINT"],
+                params={"resource": "https://vault.azure.net", "api-version": "2019-08-01"},
+                headers={"X-IDENTITY-HEADER": os.environ["IDENTITY_HEADER"]},
+            )
+            answer.raise_for_status()
+            data = answer.json()
+            self._token, self._until = data["access_token"], float(data["expires_on"])
+        return self._token
+
+
+def web(logins: Logins):
+    """The web app. Every request stands alone, so the container may be turned off at any time."""
+    for tool in [t.name for t in mcp._tool_manager.list_tools()]:
+        if tool not in TOOLS:
+            mcp.remove_tool(tool)
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def health(_: Request) -> PlainTextResponse:
+        return PlainTextResponse("ok")
+
+    inner = mcp.streamable_http_app(
+        json_response=True,
+        stateless_http=True,
+        # Protects a server on a person's own computer. This one is only reached through Entra ID.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
+    async def outer(scope, receive, send):
+        if scope["type"] == "http" and scope["path"] == "/mcp":
+            try:
+                await logins.refresh()
+            except (httpx.HTTPError, KeyError, ValueError) as exc:
+                log.error("The login could not be read: %s", type(exc).__name__)
+                await PlainTextResponse("", 503)(scope, receive, send)
+                return
+        await inner(scope, receive, send)
+
+    return outer
+
+
+def only_our_log() -> None:
+    """The libraries write what is searched for, addresses and the store's own text."""
+    handler = logging.StreamHandler()
+    handler.addFilter(logging.Filter(log.name))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+
+
+def main() -> None:
+    only_our_log()
+    log.info("Ready")
+    uvicorn.run(
+        web(Logins(httpx.AsyncClient(timeout=10))),
+        host="0.0.0.0",
+        port=8080,
+        log_config=None,
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()
