@@ -3,7 +3,7 @@
 [handle-mcp](https://github.com/NJohansen/handle-mcp), which searches in Danish grocery stores and fills the cart, behind HTTP. `server.py` is ours. It:
 
 - answers on port 8080 at `/mcp`, and at `/health`. It has no login of its own, so the app must have one in front.
-- only has the three tools in `TOOLS`. handle-mcp can neither order nor pay.
+- only has the tools in `TOOLS`: search, the cart and past orders. handle-mcp can neither order nor pay.
 - reads the login of each store in `HANDLE_STORES` from the key vault in `VAULT_URL` with the app's managed identity. The secret has the name of the store, and is `{"email": "...", "password": "..."}`. A new password works within a minute.
 - never writes what is searched for, or what the store answers, to the log.
 

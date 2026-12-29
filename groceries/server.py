@@ -17,7 +17,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
-TOOLS = {"search_products", "get_cart", "set_cart_quantities"}
+TOOLS = {"search_products", "get_cart", "set_cart_quantities", "get_orders", "get_order"}
 VAULT = os.environ.get("VAULT_URL", "").rstrip("/")
 STORES = [s for s in os.environ.get("HANDLE_STORES", "").split(",") if s]
 AGAIN = 60  # seconds before a login is read again, so a new password works right away
