@@ -4,8 +4,11 @@ updates:
     directory: /tunnel
     schedule: { interval: weekly }
     groups: { tunnel: { patterns: ["*"] } }
+  - package-ecosystem: uv
+    directory: /groceries
+    schedule: { interval: weekly }
   - package-ecosystem: docker
-    directories: [/tunnel, /browser]
+    directories: [/tunnel, /browser, /groceries]
     schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: /
