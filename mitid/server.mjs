@@ -11,6 +11,7 @@ import { SERVICES } from "./services.mjs";
 const CODE_MS = 180_000; // to find the code display and type the code
 const ALONE_MS = 60_000; // nobody asks how it goes any more
 const KEEP_MS = 300_000; // the result
+const PER_HOUR = 5; // logins, because three wrong codes in a row lock the person's MitID for a while
 
 /** The login from the key vault, as `{"user": "...", "password": "..."}`. Null when there is none. */
 export function keyVault(vault, env = process.env) {
@@ -38,8 +39,9 @@ export function keyVault(vault, env = process.env) {
 }
 
 /** `run` is logIn with everything but the service, the credentials and the code. */
-export function createServer({ may, run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS }) {
+export function createServer({ may, run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
+  let begun = []; // when the logins of the last hour began
 
   function begin(name) {
     now?.stop.abort();
@@ -92,6 +94,9 @@ export function createServer({ may, run, credentials, check, log = console.log, 
     if (method === "POST" && id === undefined) {
       const { service } = await body(request);
       if (!Object.hasOwn(SERVICES, service ?? "")) return [400];
+      begun = begun.filter((time) => clock() - time < 3_600_000);
+      if (begun.length >= PER_HOUR) return [429];
+      begun.push(clock());
       now = begin(service);
       return [202, shown(now)];
     }

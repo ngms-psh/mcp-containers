@@ -30,7 +30,7 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 
 | | |
 | --- | --- |
-| `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on |
+| `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after five in an hour. The count is in memory, so it starts over with the container |
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
 | `POST /login/{id}/code` | `{"code": "123456"}`, when `state` is `code` |
 | `DELETE /login/{id}` | Stops it |

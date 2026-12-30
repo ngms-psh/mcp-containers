@@ -116,6 +116,20 @@ test("a new login stops the one before", async () => {
   assert.equal((await until(two.id, "done")).reason, "cancelled");
 });
 
+test("five logins an hour, whoever asks and however they went", async () => {
+  let time = 0;
+  const { call, runs } = await start({ clock: () => time });
+  const login = async () => (await call("POST", "/login", { service: "sundhed" })).status;
+  for (let i = 0; i < 5; i++, time += 60_000) assert.equal(await login(), 202);
+  assert.equal(await login(), 429);
+  assert.equal((await call("POST", "/login", { service: "example" })).status, 400);
+  await new Promise((soon) => setTimeout(soon, 20));
+  assert.equal(runs.length, 5);
+  time = 3_600_000;
+  assert.equal(await login(), 202);
+  assert.equal(await login(), 429);
+});
+
 test("it stops when nobody types the code, or nobody asks any more", async () => {
   const slow = await start({ codeMs: 30 });
   const { id } = await slow.call("POST", "/login", { service: "sundhed" });
