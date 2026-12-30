@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import dgram from "node:dgram";
+import { readFileSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import { afterEach, beforeEach, test } from "node:test";
+
+import { chromium } from "playwright-core";
+
+import { CODE, fakeSite, PASSWORD, USER } from "./fake.mjs";
+import { logIn, REASONS } from "./login.mjs";
+import { SERVICES } from "./services.mjs";
+
+const WRONG = "000000";
+const MITID = "nemlog-in.mitid.dk";
+let site;
+beforeEach(async () => (site = await fakeSite()));
+afterEach(() => site.close());
+
+/** Logs in with these codes, one for each time it asks. */
+async function login(codes = [CODE], options = {}) {
+  const asked = [];
+  const result = await logIn({
+    chromium,
+    service: SERVICES.sundhed,
+    credentials: { user: USER, password: PASSWORD },
+    askForCode: async (attempt, last) => {
+      asked.push([attempt, last, site.typed.length]);
+      return codes[attempt - 1];
+    },
+    tunnel: site.tunnel,
+    waitMs: 4_000,
+    stuckMs: 500,
+    context: { ignoreHTTPSErrors: true },
+    ...options,
+  });
+  // Nothing that was typed, and nothing from the site, is in what goes to the log.
+  for (const secret of [USER, PASSWORD, CODE, WRONG, "medicin"]) {
+    assert.ok(!JSON.stringify(result).includes(secret));
+  }
+  if (!result.ok) assert.ok(result.reason in REASONS);
+  return { ...result, asked };
+}
+const fields = () => site.typed.map(([, name]) => name);
+const never = (name) => assert.ok(!fields().includes(name), `${name} was typed`);
+
+test("user ID, code, password, and logged off again", async () => {
+  const result = await login();
+  assert.deepEqual([result.ok, result.loggedOff], [true, true]);
+  assert.deepEqual(site.typed, [[MITID, "user", USER], [MITID, "code", CODE], [MITID, "password", PASSWORD]]);
+  assert.deepEqual(result.asked, [[1, null, 1]]); // not before the user ID was accepted
+  assert.equal(site.session, false);
+  assert.ok(result.times.ready <= result.times.loggedIn);
+});
+
+test("a field for each digit", async () => {
+  site.digits = true;
+  assert.equal((await login()).ok, true);
+  assert.equal(site.typed[1][2], CODE);
+});
+
+test("the second code can be right", async () => {
+  const result = await login([WRONG, CODE]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.asked.map(([attempt, last]) => [attempt, last]), [[1, null], [2, "wrong_code"]]);
+});
+
+test("it stops after two wrong codes, so the code display is not locked", async () => {
+  const result = await login([WRONG, WRONG, CODE]);
+  assert.equal(result.reason, "wrong_code");
+  assert.deepEqual(fields(), ["user", "code", "code"]);
+});
+
+test("a code that is too old", async () => {
+  site.wrong = "Koden er udløbet.";
+  const result = await login([WRONG, WRONG]);
+  assert.deepEqual([result.reason, result.asked[1][1]], ["expired_code", "expired_code"]);
+});
+
+test("MitID can refuse the code after the password", async () => {
+  const usual = site.parts;
+  let first = true;
+  site.pages[`${MITID}/password`] = () => {
+    if (!first) return (site.session = true), { to: "https://www.sundhed.dk/borger/min-side/" };
+    first = false;
+    return usual.code("Koden er forkert.");
+  };
+  assert.equal((await login([CODE, CODE])).ok, true);
+});
+
+test("nobody types the code", async () => {
+  assert.equal((await login([null])).reason, "no_code");
+  never("code");
+});
+
+test("the password is only tried once", async () => {
+  const result = await login([CODE, CODE], { credentials: { user: USER, password: "forkert-ord" } });
+  assert.equal(result.reason, "wrong_password");
+  assert.ok(!JSON.stringify(result).includes("forkert-ord"));
+  assert.equal(fields().filter((name) => name === "password").length, 1);
+});
+
+test("an unknown user ID", async () => {
+  assert.equal((await login([], { credentials: { user: "en-anden", password: PASSWORD } })).reason, "wrong_user");
+});
+
+test("a login to another site gets nothing", async () => {
+  for (const other of ["Example Bank", "sundhed.dk.example", "ikke-sundhed.dk"]) {
+    site.service = other;
+    assert.equal((await login()).reason, "wrong_service");
+  }
+  assert.deepEqual(site.typed, []);
+});
+
+test("the site is checked again before the code and the password", async () => {
+  const { code, password } = site.parts;
+  const other = (page) => (sent) => page("").replace("Sundhed.dk", "Example Bank");
+  site.pages[`${MITID}/code`] = other(password);
+  assert.equal((await login()).reason, "wrong_service");
+  site.pages[`${MITID}/user`] = other(code);
+  assert.equal((await login()).reason, "wrong_service");
+  assert.deepEqual(fields(), ["user", "code", "user"]);
+});
+
+test("the same page on another address gets nothing", async () => {
+  site.pages["login.nemlog-in.dk/"] = () => site.parts.user("");
+  assert.equal((await login()).reason, "changed");
+  assert.deepEqual(site.typed, []);
+});
+
+test("an address that is not the login's own is never opened", async () => {
+  site.pages["login.nemlog-in.dk/"] = () => ({ to: "https://nemlog-in.mitid.dk.example/" });
+  assert.equal((await login()).reason, "wrong_address");
+  site.pages["login.nemlog-in.dk/"] = undefined;
+  site.pages[`${MITID}/user`] = () =>
+    `${site.parts.code("")}<img src="https://spy.example/?a">`;
+  assert.equal((await login()).ok, true);
+  assert.ok(!site.asked.some((address) => address.includes("example")));
+});
+
+test("the site does not answer", async () => {
+  site.pages["www.sundhed.dk/login/unsecure/logon.ashx"] = () => ({ to: "https://www.sundhed.dk:81/" });
+  assert.equal((await login()).reason, "no_page");
+});
+
+test("the page can't go around the tunnel", async () => {
+  let around = 0;
+  const web = net.createServer((socket) => (around++, socket.destroy()));
+  await new Promise((ready) => web.listen(0, ready));
+  const stun = dgram.createSocket("udp4").on("message", () => around++);
+  await new Promise((ready) => stun.bind(0, ready));
+  const own = Object.values(os.networkInterfaces()).flat().map((one) => one.address);
+  const addresses = [...own.filter((one) => one.includes(".")), "localhost"];
+  site.pages[`${MITID}/user`] = () => `${site.parts.code("")}<script>
+    for (const host of ${JSON.stringify(addresses)}) {
+      fetch("https://" + host + ":${web.address().port}/", {mode: "no-cors"}).catch(() => 0);
+      new WebSocket("wss://" + host + ":${web.address().port}/");
+      const pc = new RTCPeerConnection({iceServers: [{urls: "stun:" + host + ":${stun.address().port}"}]});
+      pc.createDataChannel("x");
+      pc.setLocalDescription();
+    }</script>`;
+  const wait = () => new Promise((later) => setTimeout(() => later(CODE), 2_000));
+  try {
+    assert.equal((await login([], { askForCode: wait })).ok, true);
+    assert.equal(around, 0);
+  } finally {
+    web.close();
+    stun.close();
+  }
+});
+
+test("a QR code stops it", async () => {
+  site.pages[`${MITID}/user`] = () => `${site.parts.top()}Åbn MitID app og scan QR-koden`;
+  const result = await login();
+  assert.equal(result.reason, "qr");
+  assert.deepEqual(result.asked, []);
+});
+
+test("the code display is chosen when MitID suggests the app", async () => {
+  site.pages[`${MITID}/user`] = () => `${site.parts.top()}Åbn MitID app og scan QR-koden <a href=/skift>Skift MitID identifikationsmiddel</a>`;
+  site.pages[`${MITID}/skift`] = () => `${site.parts.top()}<a href=/app>MitID app</a><a href=/viser>MitID kodeviser</a>`;
+  site.pages[`${MITID}/viser`] = () => site.parts.code("");
+  assert.equal((await login([CODE], { stuckMs: 1_500 })).ok, true);
+});
+
+test("a page we do not know stops it", async () => {
+  site.pages[`${MITID}/code`] = () => `${site.parts.top()}Noget helt nyt`;
+  const result = await login();
+  assert.deepEqual([result.reason, result.step], ["changed", "code"]);
+  never("password");
+});
+
+test("MitID is locked", async () => {
+  site.wrong = "Forkert kode. Din kodeviser er spærret.";
+  assert.equal((await login([WRONG, CODE])).reason, "locked");
+  assert.deepEqual(fields(), ["user", "code"]);
+});
+
+test("the home network is down", async () => {
+  site.up = false;
+  assert.equal((await login([], { waitMs: 500 })).reason, "no_network");
+  assert.deepEqual(site.asked, []);
+});
+
+test("it works, but could not log off", async () => {
+  site.logsOff = false;
+  const result = await login();
+  assert.deepEqual([result.ok, result.loggedOff], [true, false]);
+});
+
+test("someone stops it while it waits for the code", async () => {
+  const stop = new AbortController();
+  const result = await login([], { signal: stop.signal, askForCode: async () => (stop.abort(), CODE) });
+  assert.equal(result.reason, "cancelled");
+  never("code");
+});
+
+test("an error in the program says nothing about what was typed", async () => {
+  const result = await login([], { askForCode: () => Promise.reject(new Error(PASSWORD)) });
+  assert.equal(result.reason, "failed");
+});
+
+test("no pictures, no recordings and no error texts", () => {
+  const code = readFileSync(new URL("login.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(code, /screenshot|tracing|recordVideo|recordHar|console\.|\.message|\.stack/);
+  assert.equal(code.match(/\.fill\((?!"")/g).length, 1); // after the address and the name are checked
+});

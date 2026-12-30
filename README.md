@@ -7,6 +7,7 @@ Container images for MCP servers that we host ourselves, and for what they need 
 | [`tunnel`](tunnel) | Sends the traffic of a browser through a home network over WireGuard |
 | [`browser`](browser) | Microsoft's browser with an MCP server, which only reaches the internet through the tunnel |
 | [`groceries`](groceries) | Searches in Danish grocery stores and fills the cart |
+| [`mitid`](mitid) | Logs a person in with MitID and a code display |
 
 ## Layout
 

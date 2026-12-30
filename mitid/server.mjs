@@ -1,0 +1,161 @@
+// The login over HTTP. Entra ID stands in front of the container, so everyone who gets this far may
+// use it. It holds one login at a time, and the code is only kept until it is typed in.
+import { randomUUID } from "node:crypto";
+import http from "node:http";
+import { pathToFileURL } from "node:url";
+
+import { CODE_TRIES, logIn } from "./login.mjs";
+import { SERVICES } from "./services.mjs";
+
+const CODE_MS = 180_000; // to find the code display and type the code
+const ALONE_MS = 60_000; // nobody asks how it goes any more
+const KEEP_MS = 300_000; // the result
+
+/** The login from the key vault, as `{"user": "...", "password": "..."}`. Null when there is none. */
+export function keyVault(vault, env = process.env) {
+  return async () => {
+    const identity = `${env.IDENTITY_ENDPOINT}?${new URLSearchParams({
+      "api-version": "2019-08-01",
+      resource: "https://vault.azure.net",
+    })}`;
+    const get = (url, headers) => fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+    const token = await get(identity, { "X-IDENTITY-HEADER": env.IDENTITY_HEADER });
+    if (!token.ok) throw new Error("no token");
+    const { access_token } = await token.json();
+    const found = await get(`${vault.replace(/\/$/, "")}/secrets/mitid?api-version=7.4`, {
+      Authorization: `Bearer ${access_token}`,
+    });
+    if (found.status === 404) return null;
+    if (!found.ok) throw new Error("no secret");
+    try {
+      const { user, password } = JSON.parse((await found.json()).value);
+      return user && password ? { user, password } : null;
+    } catch {
+      return null; // it has been deleted
+    }
+  };
+}
+
+/** `run` is logIn with everything but the service, the credentials and the code. */
+export function createServer({ run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS }) {
+  let now = null; // the login that runs, or the last one
+
+  function begin(name) {
+    now?.stop.abort();
+    const login = { id: randomUUID(), state: "starting", attempt: 0, last: null, stop: new AbortController(), asked: Date.now() };
+    const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
+    const askForCode = (attempt, last) => {
+      Object.assign(login, { state: "code", attempt, last });
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => login.give(null), codeMs);
+        login.give = (code) => {
+          clearTimeout(timer);
+          login.give = null;
+          login.state = "checking";
+          resolve(code);
+        };
+        login.stop.signal.addEventListener("abort", () => login.give?.(null), { once: true });
+      });
+    };
+    (async () => {
+      let result;
+      try {
+        const found = await credentials();
+        result = found
+          ? await run({ service: SERVICES[name], credentials: found, askForCode, signal: login.stop.signal })
+          : { ok: false, reason: "no_login" };
+      } catch {
+        result = { ok: false, reason: "failed", step: "login" };
+      }
+      clearInterval(alone);
+      login.state = "done";
+      login.result = result;
+      setTimeout(() => now === login && (now = null), KEEP_MS).unref();
+      log(JSON.stringify({ service: name, codes: login.attempt, ...result }));
+    })();
+    return login;
+  }
+
+  const shown = ({ id, state, attempt, last, result }) => ({
+    id,
+    state,
+    ...(state === "code" && { attempt, of: CODE_TRIES, last }),
+    ...(result && { ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {} }),
+  });
+
+  async function answer(request) {
+    const [, root, id, what, ...more] = new URL(request.url, "http://x").pathname.split("/");
+    const { method } = request;
+    if (method === "GET" && root === "health" && id === undefined) return [200, { ok: true }];
+    if (root !== "login" || more.length) return [404];
+    if (method === "POST" && id === undefined) {
+      const { service } = await body(request);
+      if (!Object.hasOwn(SERVICES, service ?? "")) return [400];
+      now = begin(service);
+      return [202, shown(now)];
+    }
+    const login = now;
+    if (!login || login.id !== id) return [404];
+    login.asked = Date.now();
+    if (method === "GET" && what === undefined) return [200, shown(login)];
+    if (method === "DELETE" && what === undefined) {
+      login.stop.abort();
+      return [204];
+    }
+    if (method === "POST" && what === "code") {
+      const { code } = await body(request);
+      if (typeof code !== "string" || !/^\d{6}$/.test(code)) return [400];
+      if (!login.give) return [409];
+      login.give(code);
+      return [202, shown(login)];
+    }
+    return [404];
+  }
+
+  /** The tunnel's own test of the WireGuard file. It only answers inside the app. */
+  async function test(request, response) {
+    const chunks = [];
+    let size = 0;
+    for await (const part of request) {
+      if ((size += part.length) > 8_192) return response.writeHead(413).end();
+      chunks.push(part);
+    }
+    const answer = await fetch(check, { method: "POST", body: Buffer.concat(chunks), signal: AbortSignal.timeout(60_000) });
+    const text = await answer.text();
+    response.writeHead(answer.status, { "Content-Type": answer.headers.get("content-type") ?? "text/plain" });
+    response.end(text);
+  }
+
+  return http.createServer(async (request, response) => {
+    if (check && request.method === "POST" && request.url === "/check") {
+      return test(request, response).catch(() => response.writeHead(502).end());
+    }
+    let status, data;
+    try {
+      [status, data] = await answer(request);
+    } catch {
+      status = 400; // never what was sent
+    }
+    response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    response.end(data && JSON.stringify(data));
+  });
+}
+
+async function body(request) {
+  let sent = "";
+  for await (const part of request) {
+    sent += part;
+    if (sent.length > 1_000) throw new Error("too long");
+  }
+  return JSON.parse(sent) ?? {};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { chromium } = await import("playwright-core");
+  const tunnel = process.env.TUNNEL || "http://127.0.0.1:3128";
+  createServer({
+    run: (options) => logIn({ chromium, tunnel, ...options }),
+    credentials: keyVault(process.env.VAULT_URL),
+    check: process.env.CHECK || "http://127.0.0.1:8081/check",
+  }).listen(8080, () => console.log("ready"));
+}
