@@ -35,9 +35,9 @@ Each call is a `POST` to port 8080 with JSON. `/health` needs no token.
 | `/set_app` | `{"app_id": "..."}`, from Enable Banking. It can't be changed while a bank is connected |
 | `/list_banks` | `{"country": "DK"}`, and `"search": "nord"` for a part of the name |
 | `/consent_status` | Each bank with its status, days left and accounts, but no balances. `checked` is false when Enable Banking did not answer, and the status is the last one we know |
-| `/disconnect` | Ends the consent at Enable Banking and forgets the accounts, but not the app. If it could not be ended, nothing is forgotten |
+| `/disconnect` | Ends the consent at Enable Banking and forgets the accounts, but not the app. If it could not be ended, it is kept. `{"force": true}` forgets it anyway |
 | `/start_consent` | `{"bank": "Nordea", "country": "DK"}`, and `"customer_type": "business"` for a company. Gives the `url` where the person logs in |
-| `/finish_consent` | `{"state": "...", "code": "..."}`, which the bank sent back with the person. It works once, for the last login that was started, within an hour |
+| `/finish_consent` | `{"state": "...", "code": "..."}`, which the bank sent back with the person. It works once, for the last login that was started, within an hour. An older consent at the same bank is ended |
 
 When it goes wrong, the answer is `{"error": "..."}`, sometimes with `bank`. `401`, `403` and an unknown call have no body:
 
@@ -47,6 +47,7 @@ When it goes wrong, the answer is `{"error": "..."}`, sometimes with `bank`. `40
 | `rate_limited` | The bank has been asked too often. `retry_after_seconds` is there when the bank says it. It does not help to log in again |
 | `bank_refused`, `bank_unavailable` | Try again later. It does not help to log in again |
 | `login_failed` | The login could not be finished, and must be started again |
+| `app_refused` | Enable Banking does not know the app, or it has another key |
 | `app_inactive` | The app must be activated at Enable Banking |
 | `not_set_up`, `not_connected` | There is no app, or no bank |
 | `unknown_account`, `unknown_bank` | There is none with that name |

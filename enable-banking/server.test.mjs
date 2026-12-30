@@ -318,7 +318,7 @@ test("the status of the consent, with the accounts but no balance", async () => 
   const { status, data } = await call("consent_status");
   assert.equal(status, 200);
   const [one] = data.banks;
-  assert.deepEqual([one.bank, one.status, one.valid_until, one.session_id], ["Testbanken (DK)", "AUTHORIZED", "2027-06-01", undefined]);
+  assert.deepEqual([one.bank, one.name, one.country, one.status, one.valid_until], ["Testbanken (DK)", "Testbanken", "DK", "AUTHORIZED", "2027-06-01"]);
   assert.ok(one.days_left > 100);
   assert.deepEqual(one.accounts.map(({ uid, name }) => [uid, name]), [["u1", "Erna Eksempel"], ["u2", "Opsparing"]]);
   assert.ok(!bank.asked.some(({ what }) => what.includes("balances")));
@@ -385,4 +385,63 @@ test("two accounts can't have the same name", async () => {
   await call("set_account_label", { account: "u1", label: "Ferie" });
   assert.deepEqual(await call("set_account_label", { account: "u2", label: "ferie" }), { status: 409, data: { error: "label_taken" } });
   assert.equal((await call("set_account_label", { account: "u1", label: "ferie" })).status, 200);
+});
+
+test("a new consent at the same bank ends the old one, also when it has fewer accounts", async () => {
+  const { call, bank, logIn } = await start();
+  bank.replies["POST /sessions"] = [200, { ...session("s2", ["u3", "u4"]), accounts: session("s2", ["u3", "u4"]).accounts.slice(0, 1) }];
+  await logIn();
+  assert.ok(bank.asked.some(({ what }) => what === "DELETE /sessions/s1"));
+  const { banks } = (await call("consent_status")).data;
+  assert.deepEqual(banks.map((one) => one.accounts.map(({ uid }) => uid)), [["u3"]]);
+});
+
+test("an old consent that could not be ended is ended by disconnect", async () => {
+  const { call, bank, vault, logIn } = await start();
+  bank.replies["POST /sessions"] = [200, session("s2", ["u3", "u4"])];
+  bank.replies["DELETE /sessions/s1"] = [500, {}];
+  bank.replies["DELETE /sessions/s2"] = [200, {}];
+  assert.equal((await logIn()).status, 200);
+  assert.equal((await call("disconnect")).status, 502);
+  delete bank.replies["DELETE /sessions/s1"];
+  bank.asked.length = 0;
+  assert.equal((await call("disconnect")).status, 200);
+  assert.deepEqual(bank.asked.map(({ what }) => what), ["DELETE /sessions/s1", "DELETE /sessions/s2"]);
+  assert.ok(!vault.saved.includes("s1"));
+});
+
+test("an old consent that the bank has ended itself does not stop a disconnect", async () => {
+  const { call, bank, vault, logIn } = await start();
+  bank.replies["POST /sessions"] = [200, session("s2", ["u3", "u4"])];
+  bank.replies["DELETE /sessions/s1"] = bank.replies["GET /sessions/s1"] = [404, { error: "SESSION_DOES_NOT_EXIST" }];
+  bank.replies["DELETE /sessions/s2"] = [200, {}];
+  await logIn();
+  assert.ok(!vault.saved.includes("s1"));
+  assert.equal((await call("disconnect")).status, 200);
+});
+
+test("a bank can be forgotten when the app is gone at Enable Banking", async () => {
+  const { call, bank } = await start();
+  bank.replies["DELETE /sessions/s1"] = bank.replies["GET /sessions/s1"] = [401, { error: "UNAUTHORIZED" }];
+  assert.deepEqual(await call("disconnect"), { status: 502, data: { error: "bank_refused", bank: "Testbanken" } });
+  assert.equal((await call("disconnect", { force: true })).status, 200);
+  assert.equal((await call("set_app", { app_id: "99999999-2222-3333-4444-555555555555" })).status, 200);
+});
+
+test("a login that finishes after disconnect does not connect the bank again", async () => {
+  const { call, bank } = await start({ connected: false });
+  const { data } = await call("start_consent", { bank: "Testbanken", country: "DK" });
+  bank.replies["POST /sessions"] = () => new Promise((late) => setTimeout(() => late([200, session()]), 100));
+  const finishing = call("finish_consent", { state: new URL(data.url).searchParams.get("state"), code: "good" });
+  while (!bank.asked.some(({ what }) => what === "POST /sessions")) await new Promise((later) => setTimeout(later, 5));
+  await call("disconnect");
+  assert.deepEqual(await finishing, { status: 409, data: { error: "unknown_login" } });
+  assert.deepEqual((await call("consent_status")).data.banks, []);
+  assert.ok(bank.asked.some(({ what }) => what === "DELETE /sessions/s1"));
+});
+
+test("an app that Enable Banking does not know is told apart from a bank that refuses", async () => {
+  const { call, bank } = await start({ connected: false });
+  bank.replies["GET /aspsps"] = [401, { error: "UNAUTHORIZED" }];
+  assert.deepEqual(await call("list_banks", { country: "DK" }), { status: 409, data: { error: "app_refused" } });
 });
