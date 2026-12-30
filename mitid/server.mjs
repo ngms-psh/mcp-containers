@@ -60,12 +60,14 @@ export function createServer({ may, run, credentials, check, log = console.log, 
     const askForCode = (attempt, last) => {
       Object.assign(login, { state: "code", attempt, last });
       if (REFUSED.includes(last)) count(1);
+      login.typed = false;
       return new Promise((resolve) => {
         const timer = setTimeout(() => login.give(null), codeMs);
         login.give = (code) => {
           clearTimeout(timer);
           login.give = null;
           login.state = "checking";
+          login.typed = Boolean(code);
           resolve(code);
         };
         login.stop.signal.addEventListener("abort", () => login.give?.(null), { once: true });
@@ -85,6 +87,7 @@ export function createServer({ may, run, credentials, check, log = console.log, 
       if (REFUSED.includes(result.reason)) count(1);
       else if (result.reason === "locked") count(CODE_TRIES);
       else if (PAST_CODE.includes(result.step)) refused = 0;
+      else if (login.typed) count(1); // MitID may have refused it before we saw the answer
       login.state = "done";
       login.result = result;
       setTimeout(() => now === login && (now = null), KEEP_MS).unref();
