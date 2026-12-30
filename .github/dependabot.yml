@@ -7,6 +7,10 @@ updates:
   - package-ecosystem: uv
     directory: /groceries
     schedule: { interval: weekly }
+  - package-ecosystem: npm
+    directory: /browser # mitid uses the same packages
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 } # time for others to find a hacked version. Security updates don't wait
   - package-ecosystem: docker
     directories: [/tunnel, /browser, /groceries] # mitid is built on browser
     schedule: { interval: weekly }

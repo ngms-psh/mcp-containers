@@ -19,6 +19,9 @@ expect yes dependabot/uv/groceries/mcp-1.30.0 'build(deps): bump mcp from 1.29.1
 expect no dependabot/uv/groceries/mcp-2.0.0 'build(deps): bump mcp from 1.29.1 to 2.0.0 in /groceries'
 expect no dependabot/uv/groceries/x-0.3.0 'build(deps): bump x from 0.2.1 to 0.3.0 in /groceries'
 expect no dependabot/uv/groceries/handle-mcp-1.19.1 'build(deps): bump handle-mcp from 1.19.0 to 1.19.1 in /groceries'
+expect yes dependabot/npm_and_yarn/browser/jose-6.3.2 'build(deps): bump jose from 6.3.1 to 6.3.2 in /browser'
+expect no dependabot/npm_and_yarn/browser/jose-6.4.0 'build(deps): bump jose from 6.3.1 to 6.4.0 in /browser'
+expect no dependabot/npm_and_yarn/browser/jose-7.0.0 'build(deps): bump jose from 6.3.1 to 7.0.0 in /browser'
 expect no dependabot/github_actions/actions/checkout-8 'build(deps): bump actions/checkout from 7 to 8'
 expect no someone/else 'build(deps): bump golang from 1.27.5 to 1.27.6 in /tunnel'
 echo ok

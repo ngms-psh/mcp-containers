@@ -47,7 +47,7 @@ Any other tool or argument is refused, whoever asks. The list is in `front.mjs`.
 | `CALLERS` | What each identity may do, by its object ID: `{"<object id>": ["browse", "check"]}`. Everyone else gets `403` |
 | `MCP`, `TUNNEL`, `CHECK` | Where the other two are, if not at the addresses above |
 
-`access.mjs` checks the signature, issuer, audience, tenant and time of the token. Entra ID in front of the app must check it too, so one mistake is not enough to get in. [`mitid`](../mitid) uses the same file.
+`access.mjs` checks the signature, issuer, audience, tenant and time of the token with [jose](https://github.com/panva/jose). Entra ID in front of the app must check it too, so one mistake is not enough to get in. [`mitid`](../mitid) uses the same file.
 
 Nothing about the sites is logged.
 
@@ -60,4 +60,4 @@ docker run --rm -u root -v "$PWD:/tests:ro" --entrypoint sh browser -c 'cd /app/
 
 ## License
 
-Playwright is under the Apache License 2.0. The text is in the image, at `/app/node_modules/playwright-core/LICENSE`.
+Playwright is under the Apache License 2.0. The text is in the image, at `/app/node_modules/playwright-core/LICENSE`. jose is under the MIT License, at `/app/front/node_modules/jose/LICENSE.md`.
