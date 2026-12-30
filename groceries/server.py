@@ -4,6 +4,7 @@ Entra ID in front of the app decides who gets in, and Access asks the same again
 one of them is not enough. Only the tools in TOOLS exist here. None of them can order or pay.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -40,6 +41,7 @@ class Access:
         self._authority = f"https://login.microsoftonline.com/{tenant}"
         self._keys: dict[str, jwt.PyJWK] = {}
         self._read = float("-inf")
+        self._lock = asyncio.Lock()
 
     async def check(self, authorization: str) -> int:
         """200, 401 for a token that is not valid, or 403 for one that belongs to someone else."""
@@ -66,14 +68,14 @@ class Access:
         return 200 if claims.get("oid") == self._caller else 403
 
     async def _key(self, kid: str | None) -> jwt.PyJWK | None:
-        age = time.monotonic() - self._read
-        if age > KEYS_LAST or kid not in self._keys and age > KEYS_AGAIN:
-            answer = await self._client.get(f"{self._authority}/discovery/v2.0/keys")
-            answer.raise_for_status()
-            self._keys = {
-                key.key_id: key for key in jwt.PyJWKSet.from_dict(answer.json()).keys if key.key_id
-            }
-            self._read = time.monotonic()
+        async with self._lock:
+            age = time.monotonic() - self._read
+            if age > KEYS_LAST or kid not in self._keys and age > KEYS_AGAIN:
+                answer = await self._client.get(f"{self._authority}/discovery/v2.0/keys")
+                answer.raise_for_status()
+                found = jwt.PyJWKSet.from_dict(answer.json()).keys
+                self._keys = {key.key_id: key for key in found if key.key_id}
+                self._read = time.monotonic()
         return self._keys.get(kid)
 
 
@@ -150,6 +152,7 @@ def web(logins: Logins, access: Access):
             if status != 200:
                 await PlainTextResponse("", status)(scope, receive, send)
                 return
+        if scope["type"] == "http" and scope["path"] == "/mcp":
             try:
                 await logins.refresh()
             except (httpx.HTTPError, KeyError, ValueError) as exc:
@@ -171,8 +174,12 @@ def only_our_log() -> None:
 def main() -> None:
     only_our_log()
     client = httpx.AsyncClient(timeout=10)
-    settings = {"tenant": "TENANT_ID", "audience": "CLIENT_ID", "caller": "CALLER"}
-    access = Access(client, **{key: os.environ.get(name, "") for key, name in settings.items()})
+    access = Access(
+        client,
+        tenant=os.environ.get("TENANT_ID", ""),
+        audience=os.environ.get("CLIENT_ID", ""),
+        caller=os.environ.get("CALLER", ""),
+    )
     log.info("Ready")
     uvicorn.run(
         web(Logins(client), access),

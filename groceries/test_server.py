@@ -23,9 +23,10 @@ class Entra:
     def __init__(self):
         self.keys, self.status, self.asked = {"k1": OURS}, 200, 0
 
-    def answer(self, request):
+    async def answer(self, request):
         assert str(request.url) == f"{ENTRA}/discovery/v2.0/keys"
         self.asked += 1
+        await asyncio.sleep(0)  # others get a turn, as with a real answer
         public = [
             jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True) | {"kid": kid}
             for kid, key in self.keys.items()
@@ -205,6 +206,17 @@ def test_only_our_server_may_use_the_tools(vault):
         statuses(entra, token(oid="another"), token(oid=None), token(oid="made-up-server "))
         == [403] * 3
     )
+    assert entra.asked == 1
+
+
+def test_calls_at_the_same_time_read_the_keys_once():
+    entra = Entra()
+
+    async def run():
+        one = access(entra)
+        return await asyncio.gather(*(one.check(f"Bearer {token()}") for _ in range(5)))
+
+    assert asyncio.run(run()) == [200] * 5
     assert entra.asked == 1
 
 
