@@ -70,3 +70,17 @@ test("accounts without balances", async () => {
   assert.equal(expected.accounts.length, 2);
   assert.partialDeepStrictEqual(await ours("list_accounts", {}), expected);
 });
+
+test("transactions of one account", async () => {
+  for (const args of [{ account: "u1" }, { account: "Opsparing" }, { account: "u1", from: "2026-01-01", to: "2027-01-01" }, { account: "u1", include_raw: true }]) {
+    const expected = await theirs("get_transactions", args);
+    assert.ok(expected.count);
+    assert.partialDeepStrictEqual(await ours("get_transactions", args), expected);
+  }
+});
+
+test("a search for whole words", async () => {
+  for (const args of [{ query: "1044" }, { query: "kiosken" }, { query: "Erna", accounts: ["Opsparing"] }, { query: "not there" }]) {
+    assert.partialDeepStrictEqual(await ours("search_transactions", args), await theirs("search_transactions", args));
+  }
+});

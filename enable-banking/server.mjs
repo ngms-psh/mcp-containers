@@ -1,5 +1,5 @@
 // Reads bank accounts through Enable Banking, over HTTP. Each call is a POST to its own name, with JSON in
-// and out. `may` decides who can use which, see access.mjs. Balances are never saved or logged.
+// and out. `may` decides who can use which, see access.mjs. Amounts are never saved or logged.
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { pathToFileURL } from "node:url";
@@ -8,19 +8,14 @@ import { z } from "zod";
 import { daysLeft, describeAccount, isoDate, simplifyBalances } from "./bankmcp/data.ts";
 import { EnableBankingError, enableBanking, sessionLost } from "./bankmcp/enablebanking.ts";
 import { addSession, isLive, removeSession } from "./bankmcp/store.ts";
+import { Refused } from "./refused.mjs";
+import { nameOf, transactionCalls } from "./transactions.mjs";
 import { VaultError, keyVault } from "./vault.mjs";
 
 const MOST = 10_000; // characters in a call
 const DAY = 86_400; // seconds
 const CONSENT = 180 * DAY; // the longest a bank may give
-
-/** What the caller gets instead of an answer. `cause` is only for the log. */
-class Refused extends Error {
-  constructor(status, error, more = {}, cause = undefined) {
-    super(error);
-    Object.assign(this, { status, answer: { error, ...more }, cause });
-  }
-}
+const WRONG_PERIOD = new Set(["WRONG_TRANSACTIONS_PERIOD", "WRONG_DATE_INTERVAL", "DATE_FROM_IN_FUTURE"]);
 
 /** `store` is the key vault: `sign`, `read` and `write`. */
 export function createServer({ may, store, base = "https://api.enablebanking.com", redirectUrl, psuIp, timeoutMs, log = console.log }) {
@@ -108,6 +103,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
         throw refuse(429, "rate_limited", error.retryAfterSeconds !== undefined && { retry_after_seconds: error.retryAfterSeconds });
       }
       if (error.applicationInactive) throw new Refused(409, "app_inactive", {}, error.summary);
+      if (WRONG_PERIOD.has(error.code)) throw refuse(409, "wrong_period");
       const lost = sessionId && (await sessionLost(eb, sessionId, error));
       // Not when a new consent took its place while the bank answered.
       if (lost && (ending || (await read()).sessions[sessionId])) {
@@ -121,6 +117,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
 
   function forget(sessionId) {
     for (const [uid, { id }] of knownBalances) if (id === sessionId) knownBalances.delete(uid);
+    transactions.forget(sessionId);
   }
 
   /** The answer from the bank matters more than whether this is saved. */
@@ -152,14 +149,21 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
     }
   }
 
+  async function askAccount(sessionId, work) {
+    const got = await ask((await read()).sessions[sessionId]?.bank.name, work, sessionId);
+    await mark(sessionId, "AUTHORIZED"); // an answer proves that the consent works
+    return got;
+  }
+
+  const transactions = transactionCalls({ read, find, ask: askAccount, log });
+
   /** From the bank, or as it was last read while the app has been on. */
   async function balances(account, refresh) {
     const id = account.session_id;
     const known = knownBalances.get(account.uid);
     if (known?.id === id && !refresh) return known.found;
     const asked = new Date().toISOString();
-    const got = await ask((await read()).sessions[id]?.bank.name, (eb) => eb.getBalances(account.uid), id);
-    await mark(id, "AUTHORIZED"); // an answer proves that the consent works
+    const got = await askAccount(id, (eb) => eb.getBalances(account.uid));
     const found = { ...simplifyBalances(got), fetched_at: asked };
     // Not when the consent ended, or newer numbers came, while the bank answered.
     const connected = (await read()).accounts[account.uid]?.session_id === id;
@@ -169,6 +173,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
 
   const country = z.string().regex(/^[a-z]{2}$/i).transform((code) => code.toUpperCase()); // prettier-ignore
   const calls = {
+    ...transactions.calls,
     get_app: [
       {},
       async () => ({ app_id: (await read()).app_id ?? null, public_key: await vault(() => store.publicKey()), redirect_url: redirectUrl }),
@@ -284,7 +289,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       { account: z.string().min(1).max(200), refresh: z.boolean().default(false) },
       async ({ account, refresh }) => {
         const found = await find(account);
-        return { account: found.label ?? found.name ?? found.uid, uid: found.uid, ...(await balances(found, refresh)) };
+        return { account: nameOf(found), uid: found.uid, ...(await balances(found, refresh)) };
       },
     ],
     start_consent: [

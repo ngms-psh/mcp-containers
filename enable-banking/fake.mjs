@@ -66,6 +66,24 @@ export const BALANCES = {
   u2: [balance("ITAV", "1234.50")],
 };
 
+const transaction = (daysBack, amount, who, more = {}) => {
+  const out = amount.startsWith("-");
+  const other = { [out ? "creditor" : "debtor"]: { name: who } };
+  const booking_date = new Date(Date.now() - daysBack * 86_400_000).toISOString().slice(0, 10);
+  return { status: "BOOK", booking_date, credit_debit_indicator: out ? "DBIT" : "CRDT", transaction_amount: { currency: "DKK", amount: amount.replace("-", "") }, ...other, ...more };
+};
+export const TRANSACTIONS = {
+  u1: [
+    transaction(1, "-45.50", "Bageren", { status: "PDNG", entry_reference: "p1" }),
+    transaction(3, "-450.00", "Bilforsikring A/S", { entry_reference: "r1", transaction_id: "t1", remittance_information: ["Police 1044"], bank_transaction_code: { description: "Betalingsservice" } }),
+    transaction(5, "8000.00", "Udbetaling Danmark", { entry_reference: "r2", remittance_information: ["Folkepension"], bank_transaction_code: { code: "PMNT", sub_code: "RCDT" } }),
+    transaction(9, "-20.00", "Kiosken"),
+    transaction(9, "-20.00", "Kiosken"),
+    transaction(60, "-1450.00", "Tandlægen", { entry_reference: "r3" }),
+  ],
+  u2: [transaction(2, "300.00", "Erna Eksempel", { entry_reference: "s1", debtor_account: { iban: "DK5000400440116243" } })],
+};
+
 /** `replies` are answers by "METHOD /path", which take the place of the usual ones. */
 export async function fakeBank({ key = publicKey } = {}) {
   const bank = { replies: {}, asked: [], refused: [] };
@@ -88,6 +106,11 @@ export async function fakeBank({ key = publicKey } = {}) {
     if (what === "POST /sessions") return sent.code === "good" ? [200, session()] : [422, { error: "WRONG_AUTHORIZATION_CODE" }];
     const id = /^GET \/accounts\/(\w+)\/balances$/.exec(what)?.[1];
     if (id && BALANCES[id]) return [200, { balances: BALANCES[id] }];
+    const list = /^GET \/accounts\/(\w+)\/transactions$/.exec(what)?.[1];
+    if (list && TRANSACTIONS[list]) {
+      const [from, to] = [path.searchParams.get("date_from"), path.searchParams.get("date_to")];
+      return [200, { transactions: TRANSACTIONS[list].filter((t) => t.booking_date >= from && t.booking_date <= to), continuation_key: null }];
+    }
     if (what === "DELETE /sessions/s1") return [200, { message: "OK" }];
     if (what === "GET /sessions/s1") return [200, { status: "AUTHORIZED", accounts: ["u1", "u2"] }];
     return [404, { error: "NOT_FOUND" }];
