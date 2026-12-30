@@ -71,6 +71,11 @@ test("it stops after two wrong codes, so the code display is not locked", async 
   assert.deepEqual(fields(), ["user", "code", "code"]);
 });
 
+test("it can be given fewer tries", async () => {
+  assert.equal((await login([WRONG, CODE], { tries: 1 })).reason, "wrong_code");
+  assert.deepEqual(fields(), ["user", "code"]);
+});
+
 test("a code that is too old", async () => {
   site.wrong = "Koden er udløbet.";
   const result = await login([WRONG, WRONG]);

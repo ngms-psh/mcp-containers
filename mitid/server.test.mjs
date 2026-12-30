@@ -22,7 +22,7 @@ async function start(options = {}) {
   const run = async (given) => {
     runs.push(given);
     let last = null;
-    for (const attempt of [1, 2]) {
+    for (let attempt = 1; attempt <= given.tries; attempt++) {
       const code = await given.askForCode(attempt, last);
       if (given.signal.aborted) return { ok: false, reason: "cancelled" };
       if (!code) return { ok: false, reason: "no_code" };
@@ -116,18 +116,52 @@ test("a new login stops the one before", async () => {
   assert.equal((await until(two.id, "done")).reason, "cancelled");
 });
 
-test("five logins an hour, whoever asks and however they went", async () => {
+test("3 logins a minute and 30 an hour, whoever asks and however they went", async () => {
   let time = 0;
   const { call, runs } = await start({ clock: () => time });
   const login = async () => (await call("POST", "/login", { service: "sundhed" })).status;
-  for (let i = 0; i < 5; i++, time += 60_000) assert.equal(await login(), 202);
+  for (let i = 0; i < 3; i++) assert.equal(await login(), 202);
   assert.equal(await login(), 429);
   assert.equal((await call("POST", "/login", { service: "example" })).status, 400);
+  for (time = 60_000; time < 28 * 60_000; time += 60_000) assert.equal(await login(), 202);
+  assert.equal(await login(), 429);
   await new Promise((soon) => setTimeout(soon, 20));
-  assert.equal(runs.length, 5);
+  assert.equal(runs.length, 30);
   time = 3_600_000;
   assert.equal(await login(), 202);
-  assert.equal(await login(), 429);
+});
+
+test("two refused codes in a row give a pause, also from one login to the next", async () => {
+  let time = 0;
+  const { call, until } = await start({ clock: () => time });
+  /** Types the codes, and gives the state or the status that it ends with. */
+  const login = async (...codes) => {
+    time += 60_000;
+    const { status, id } = await call("POST", "/login", { service: "sundhed" });
+    if (status !== 202) return status;
+    let now;
+    for (const [i, code] of codes.entries()) {
+      do now = await until(id, "code"); while (now.attempt !== i + 1); // prettier-ignore
+      await call("POST", `/login/${id}/code`, { code });
+    }
+    if (codes.length < now.of && codes.at(-1) !== CODE) {
+      do now = await until(id, "code"); while (now.attempt !== codes.length + 1); // prettier-ignore
+      await call("DELETE", `/login/${id}`);
+    }
+    return { ...(await until(id, "done")), of: now.of };
+  };
+  assert.equal((await login("111111", CODE)).ok, true); // a right code starts the count again
+  assert.equal((await login("111111")).reason, "cancelled");
+  const next = await login("222222");
+  assert.deepEqual([next.of, next.reason], [1, "wrong_code"]);
+  assert.equal(await login(), 423);
+  time += 600_000;
+  const after = await login("333333"); // only one at a time until a code is right
+  assert.deepEqual([after.of, after.reason], [1, "wrong_code"]);
+  assert.equal(await login(), 423);
+  time += 600_000;
+  assert.equal((await login(CODE)).ok, true);
+  assert.equal((await login("111111", CODE)).of, 2);
 });
 
 test("it stops when nobody types the code, or nobody asks any more", async () => {

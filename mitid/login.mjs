@@ -46,7 +46,7 @@ class Stop extends Error {
  * `askForCode(attempt, last)` gives six digits, or nothing when nobody typed them. It is first
  * called when MitID is ready for the code. `last` is why the one before was refused.
  */
-export async function logIn({ chromium, service, credentials, askForCode, tunnel, signal, ...options }) {
+export async function logIn({ chromium, service, credentials, askForCode, tries = CODE_TRIES, tunnel, signal, ...options }) {
   const { waitMs = 30_000, stuckMs = 5_000, launch = {}, context = {} } = options;
   const began = Date.now();
   const report = { step: "network", words: [], times: {} };
@@ -69,7 +69,7 @@ export async function logIn({ chromium, service, credentials, askForCode, tunnel
       await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context })
     ).newPage();
     page.setDefaultTimeout(5_000);
-    await steps({ page, service, credentials, askForCode, signal, waitMs, stuckMs, report, time });
+    await steps({ page, service, credentials, askForCode, tries, signal, waitMs, stuckMs, report, time });
     return { ok: true, ...report };
   } catch (error) {
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : "failed";
@@ -81,7 +81,7 @@ export async function logIn({ chromium, service, credentials, askForCode, tunnel
   }
 }
 
-async function steps({ page, service, credentials, askForCode, signal, waitMs, stuckMs, report, time }) {
+async function steps({ page, service, credentials, askForCode, tries, signal, waitMs, stuckMs, report, time }) {
   const onMitid = () => {
     const url = new URL(page.url());
     return url.protocol === "https:" && url.hostname === service.mitid;
@@ -210,7 +210,7 @@ async function steps({ page, service, credentials, askForCode, signal, waitMs, s
     }
     if (!next.again) break;
     last = next.again;
-    if (!last.endsWith("_code") || attempt === CODE_TRIES) throw new Stop(last);
+    if (!last.endsWith("_code") || attempt >= tries) throw new Stop(last);
   }
 
   report.step = "home";
