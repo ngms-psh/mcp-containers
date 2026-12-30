@@ -1,5 +1,6 @@
 // The whole way: a login here, over to the browser that holds it, and what the server can do with it there.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import { afterEach, beforeEach, test } from "node:test";
 
@@ -79,7 +80,7 @@ async function start({ roles = { mitid: ["hand_over"], server: ["browse"] }, hol
     return async (name, given = {}) => (await send({ id: 2, method: "tools/call", params: { name, arguments: given } })).text();
   }
   const held = (id, method = "GET", headers = server) => json(`${front}/login/${id}`, method, undefined, headers);
-  return { login, mcp, held, front, json };
+  return { login, mcp, held, front, json, mitid };
 }
 
 function nothingLeaked(...said) {
@@ -102,7 +103,10 @@ test("the login goes on in the other browser, with everything it had", async () 
   assert.match(await (await mcp(done.held))("browser_snapshot"), /heading \\"Medicinkort/);
   assert.match(await use("browser_close"), /Not allowed/);
 
+  const files = () => ["/dev/shm", "."].flatMap((dir) => readdirSync(dir, { recursive: true }).map(String)).filter((name) => /login-|playwright-mcp/.test(name));
+  assert.ok(files().every((name) => name.startsWith("login-")) && files().length);
   assert.deepEqual(await held(done.held, "DELETE"), { status: 200, logged_off: true });
+  assert.deepEqual(files(), []);
   assert.equal(site.session, false);
   assert.equal((await held(done.held)).status, 404);
   assert.equal(await mcp(done.held), 404);
@@ -130,6 +134,28 @@ test("the other app does not answer, or does not let it in", async () => {
     const done = await login({ service: "sundhed", keep: true });
     assert.deepEqual([done.ok, done.reason, done.logged_off], [false, "not_handed_over", true]);
   }
+});
+
+test("a login that is stopped while it is handed over, or right after, does not stay open", async () => {
+  const { login, held, json, mitid } = await start();
+  const done = await login({ service: "sundhed", keep: true });
+  await json(`${mitid}/login/${done.id}`, "DELETE");
+  assert.equal((await held(done.held)).status, 404);
+  assert.equal(site.session, false);
+
+  let now = await json(`${mitid}/login`, "POST", { service: "sundhed", keep: true });
+  const path = `${mitid}/login/${now.id}`;
+  while (now.state !== "code") now = await json(path);
+  // The other browser waits for this page, so it is stopped in the middle.
+  let moved;
+  const there = new Promise((resolve) => (moved = resolve));
+  site.onMoved = () => moved();
+  await json(`${path}/code`, "POST", { code: CODE });
+  await there;
+  await json(path, "DELETE");
+  while (now.state !== "done") now = await json(path);
+  assert.deepEqual([now.ok, now.reason, now.held], [false, "cancelled", null]);
+  assert.match(log.join(), /"login":"closed","why":"another"/);
 });
 
 test("a login that nobody uses is logged off, and one that is used is not", async () => {
@@ -174,7 +200,7 @@ test("something that is not a login is refused", async () => {
   const { front, json } = await start();
   const good = { allowed: ["sundhed.dk"], address: "https://www.sundhed.dk/", state: { cookies: [], origins: [] }, session: {} };
   for (const wrong of [{ allowed: [] }, { allowed: ["dk"] }, { allowed: "sundhed.dk" }, { address: "https://www.example.com/" }, { address: "http://www.sundhed.dk/" },
-    { state: "/etc/passwd" }, { session: null }, { check: { url: "https://example.com/", field: "x" } }, { logOff: "Log af" }, { stop: "https://www.sundhed.dk/x" }]) {
+    { state: "/etc/passwd" }, { session: null }, { check: { path: "https://example.com/", field: "x" } }, { logOff: "Log af" }, { stop: "https://www.sundhed.dk/x" }]) {
     assert.equal((await json(`${front}/login`, "POST", { ...good, ...wrong }, { authorization: "Bearer mitid" })).status, 400, JSON.stringify(wrong));
   } // prettier-ignore
 });

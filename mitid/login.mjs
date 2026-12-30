@@ -227,9 +227,9 @@ async function steps({ page, service, credentials, askForCode, handOver, tries, 
   time("loggedIn");
   if (handOver) {
     report.step = "hand_over";
+    await page.waitForLoadState().catch(() => {}); // it can still be getting what it remembers
     report.held = await everything(page, service).then(handOver).catch(() => null);
-    time("handedOver");
-    if (report.held) return;
+    if (report.held) return time("handedOver");
   }
   report.step = "off";
   report.loggedOff = await logOff(page, service, 5_000, signal);

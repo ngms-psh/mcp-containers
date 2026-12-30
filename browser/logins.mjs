@@ -1,6 +1,7 @@
 // Holds one open login that ../mitid has handed over, in a browser of its own that only reaches the
 // site's addresses. It is only in memory. It logs off by itself when nobody uses it any more.
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
 import { createRequire } from "node:module";
 
@@ -22,7 +23,7 @@ function valid({ allowed, address, state, session, check, logOff: names, stop })
   const inside = (value) => https(value) && within(new URL(value).hostname, allowed);
   return inside(address) && Array.isArray(state?.cookies) && Array.isArray(state.origins) &&
     session !== null && typeof session === "object" &&
-    (check === undefined || (inside(check?.url) && text(check.field))) &&
+    (check === undefined || (typeof check?.path === "string" && check.path.startsWith("/") && text(check.field))) &&
     (names === undefined || (Array.isArray(names) && names.length > 0 && names.every(text))) &&
     (stop === undefined || (https(stop) && !inside(stop))); // prettier-ignore
 }
@@ -43,17 +44,21 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
   const { tools } = core("playwright-core/lib/coreBundle");
   const { StreamableHTTPServerTransport } = core("playwright-core/lib/utilsBundle");
   let now = null;
+  let stopping = false;
   let queue = Promise.resolve(); // one is opened or closed at a time
   const next = (work) => (queue = queue.then(work, work));
 
   async function open(given) {
+    if (stopping) return null;
     if (now) await close(now, "another");
     const gate = await openGate(given.allowed, tunnel);
+    // Playwright MCP writes some of what it sees in files.
+    const files = await mkdtemp("/dev/shm/login-");
     let browser;
     try {
       browser = await chromium.launch({ channel: "chromium", args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"], ...launch, proxy: { server: gate.address } });
       const pages = await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context, storageState: given.state });
-      const login = { id: randomUUID(), given, gate, browser, pages, mcp: new Map(), busy: 0, stopped: null };
+      const login = { id: randomUUID(), given, gate, files, browser, pages, mcp: new Map(), busy: 0, stopped: null };
       // Where the site sends the person when all is done. The gate does not let the browser go there.
       const stop = given.stop && new URL(given.stop);
       pages.on("request", (request) => {
@@ -73,6 +78,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     }
     await browser?.close().catch(() => {});
     gate.close();
+    await rm(files, { recursive: true, force: true });
     return null;
   }
 
@@ -91,6 +97,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     for (const transport of login.mcp.values()) await transport.close().catch(() => {});
     await login.browser.close().catch(() => {});
     login.gate.close();
+    await rm(login.files, { recursive: true, force: true });
     log(JSON.stringify({ login: "closed", why, logged_off: off, seconds: Math.round((Date.now() - login.began) / 1_000) }));
     return off;
   }
@@ -105,6 +112,11 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
 
   /** Playwright MCP, on the login's own browser. */
   async function mcp(login, request, response) {
+    // An open stream that only listens is not use.
+    if (request.method === "POST") {
+      login.busy++;
+      response.once("close", () => (login.busy--, (login.used = Date.now())));
+    }
     let transport = login.mcp.get(request.headers["mcp-session-id"]);
     if (!transport) {
       if (request.method !== "POST" || request.headers["mcp-session-id"]) return response.writeHead(404).end();
@@ -112,17 +124,13 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
         sessionIdGenerator: randomUUID,
         onsessioninitialized: (id) => login.mcp.set(id, transport),
       });
-      const server = await tools.createConnection({ browser: { isolated: false } }, async () => login.pages);
+      const server = await tools.createConnection({ browser: { isolated: false }, outputDir: login.files }, async () => login.pages);
       await server.connect(transport);
       const closed = transport.onclose;
       transport.onclose = () => (login.mcp.delete(transport.sessionId), closed?.());
     }
-    // An open stream that only listens is not use.
-    if (request.method === "POST") {
-      login.busy++;
-      response.once("close", () => (login.busy--, (login.used = Date.now())));
-    }
     await transport.handleRequest(request, response);
+    if (!transport.sessionId) await transport.close(); // it did not begin with initialize
   }
 
   async function answer(request, response) {
@@ -162,6 +170,6 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
   );
   server.on("close", () => clearInterval(timer));
   /** Logs off, for when the app is turned off. */
-  server.stop = () => next(() => now && close(now, "stopped"));
+  server.stop = () => ((stopping = true), next(() => now && close(now, "stopped")));
   return server;
 }

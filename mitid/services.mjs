@@ -1,5 +1,5 @@
 // The sites a person can log in to. The addresses are fixed here, and nobody who calls can add one.
-// Can be left out: `before`, the buttons before MitID, each clicked once. `check`, an address that tells whether
+// Can be left out: `before`, the buttons before MitID, each clicked once. `check`, a path on `home` that tells whether
 // the person is logged in, without which it is enough to be back on `home`. `logOff`, what the button says.
 // `starts` has the hosts where a caller may choose the first address, for a site that gives a new one each time.
 export const SERVICES = {
@@ -12,7 +12,7 @@ export const SERVICES = {
     // NemLog-in shows a button before MitID.
     before: ["#mitIDConfirmation"],
     home: "www.sundhed.dk",
-    check: { url: "https://www.sundhed.dk/api/login/isloggedin", field: "IsLoggedIn" },
+    check: { path: "/api/login/isloggedin", field: "IsLoggedIn" },
     logOff: ["Log af", "Log ud"],
   },
 };

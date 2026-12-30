@@ -46,7 +46,7 @@ export function keyVault(vault, env = process.env) {
 /**
  * Gives an open login to the app with ../browser, which holds it (logins.mjs). `ready` wakes that app
  * and ends the login it may have, while the person finds the code. `give` sends the login once and never again: if the answer is
- * lost, the login is logged off here, and then it is worth nothing there either.
+ * lost, `drop` ends the login there, and it is logged off here.
  */
 export function browserApp(url, resource, env = process.env, { readyMs = 90_000, giveMs = 60_000 } = {}) {
   const address = `${url.replace(/\/$/, "")}/login`;
@@ -60,11 +60,17 @@ export function browserApp(url, resource, env = process.env, { readyMs = 90_000,
     }
     return false;
   };
+  const drop = () => call("DELETE", giveMs).catch(() => {});
   const give = async (login) => {
-    const answer = await call("POST", giveMs, JSON.stringify(login));
-    return answer.ok ? (await answer.json()).id : null;
+    try {
+      const answer = await call("POST", giveMs, JSON.stringify(login));
+      return answer.ok ? (await answer.json()).id : null;
+    } catch {
+      await drop();
+      return null;
+    }
   };
-  return { ready, give };
+  return { ready, give, drop };
 }
 
 /** `run` is logIn with everything but the service, the credentials and the code. `browser` can hold a login that stays open. */
@@ -105,9 +111,15 @@ export function createServer({ may, run, credentials, check, browser, services =
       try {
         const found = await credentials();
         const ready = keep && found && browser.ready();
-        const handOver = keep ? async (open) => ((await ready) ? browser.give(open) : null) : undefined;
+        const { signal } = login.stop;
+        const handOver = async (open) => {
+          if (!(await ready) || signal.aborted) return null;
+          const id = await browser.give(open);
+          if (id && signal.aborted) await browser.drop();
+          return signal.aborted ? null : id;
+        };
         result = found
-          ? await run({ service, credentials: found, askForCode, handOver, tries: login.tries, signal: login.stop.signal })
+          ? await run({ service, credentials: found, askForCode, handOver: keep ? handOver : undefined, tries: login.tries, signal })
           : { ok: false, reason: "no_login" };
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
@@ -157,6 +169,7 @@ export function createServer({ may, run, credentials, check, browser, services =
     if (method === "GET" && what === undefined) return [200, shown(login)];
     if (method === "DELETE" && what === undefined) {
       login.stop.abort();
+      if (login.result?.held) await browser.drop();
       return [204];
     }
     if (method === "POST" && what === "code") {

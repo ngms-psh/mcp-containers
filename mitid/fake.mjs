@@ -91,6 +91,7 @@ export async function fakeSite() {
     for (const [name, value] of new URLSearchParams(text)) sent[name] = (sent[name] ?? "") + value;
     for (const [name, value] of Object.entries(sent)) site.typed.push([host, name, value]);
     const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]) };
+    if (about.moved) site.onMoved?.();
     const made = (site.pages[host + path] ?? page[host + path])?.(sent, about);
     if (made?.to) return response.writeHead(303, { Location: made.to }).end();
     response.writeHead(made === undefined ? 404 : 200, { "Content-Type": "text/html; charset=utf-8", ...(made?.cookie && { "Set-Cookie": made.cookie }) });
