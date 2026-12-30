@@ -30,7 +30,7 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 
 | | |
 | --- | --- |
-| `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after five in an hour. The count is in memory, so it starts over with the container |
+| `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after 3 in a minute or 30 in an hour, and `423` for ten minutes after two refused codes in a row, also when they were in different logins, because three lock the MitID for a while. The counts are in memory, so they start over with the container |
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
 | `POST /login/{id}/code` | `{"code": "123456"}`, when `state` is `code` |
 | `DELETE /login/{id}` | Stops it |

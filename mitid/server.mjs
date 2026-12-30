@@ -11,7 +11,10 @@ import { SERVICES } from "./services.mjs";
 const CODE_MS = 180_000; // to find the code display and type the code
 const ALONE_MS = 60_000; // nobody asks how it goes any more
 const KEEP_MS = 300_000; // the result
-const PER_HOUR = 5; // logins, because three wrong codes in a row lock the person's MitID for a while
+const LIMITS = [[3, 60_000], [30, 3_600_000]]; // logins begun, in case a caller goes in circles
+const REFUSED_MS = 600_000; // no login after CODE_TRIES refused codes in a row, because three lock the person's MitID for a while
+const REFUSED = ["wrong_code", "expired_code"];
+const PAST_CODE = ["password", "home", "off"]; // steps that MitID only gets to with a right code
 
 /** The login from the key vault, as `{"user": "...", "password": "..."}`. Null when there is none. */
 export function keyVault(vault, env = process.env) {
@@ -42,13 +45,21 @@ export function keyVault(vault, env = process.env) {
 export function createServer({ may, run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
   let begun = []; // when the logins of the last hour began
+  let refused = 0; // codes in a row, also from one login to the next
+  let refusedAt = 0;
+
+  function count(more) {
+    refused += more;
+    refusedAt = clock();
+  }
 
   function begin(name) {
     now?.stop.abort();
-    const login = { id: randomUUID(), state: "starting", attempt: 0, last: null, stop: new AbortController(), asked: Date.now() };
+    const login = { id: randomUUID(), state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
     const askForCode = (attempt, last) => {
       Object.assign(login, { state: "code", attempt, last });
+      if (REFUSED.includes(last)) count(1);
       return new Promise((resolve) => {
         const timer = setTimeout(() => login.give(null), codeMs);
         login.give = (code) => {
@@ -65,12 +76,15 @@ export function createServer({ may, run, credentials, check, log = console.log, 
       try {
         const found = await credentials();
         result = found
-          ? await run({ service: SERVICES[name], credentials: found, askForCode, signal: login.stop.signal })
+          ? await run({ service: SERVICES[name], credentials: found, askForCode, tries: login.tries, signal: login.stop.signal })
           : { ok: false, reason: "no_login" };
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
       }
       clearInterval(alone);
+      if (REFUSED.includes(result.reason)) count(1);
+      else if (result.reason === "locked") count(CODE_TRIES);
+      else if (PAST_CODE.includes(result.step)) refused = 0;
       login.state = "done";
       login.result = result;
       setTimeout(() => now === login && (now = null), KEEP_MS).unref();
@@ -79,10 +93,10 @@ export function createServer({ may, run, credentials, check, log = console.log, 
     return login;
   }
 
-  const shown = ({ id, state, attempt, last, result }) => ({
+  const shown = ({ id, state, attempt, tries, last, result }) => ({
     id,
     state,
-    ...(state === "code" && { attempt, of: CODE_TRIES, last }),
+    ...(state === "code" && { attempt, of: tries, last }),
     ...(result && { ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {} }),
   });
 
@@ -94,8 +108,10 @@ export function createServer({ may, run, credentials, check, log = console.log, 
     if (method === "POST" && id === undefined) {
       const { service } = await body(request);
       if (!Object.hasOwn(SERVICES, service ?? "")) return [400];
-      begun = begun.filter((time) => clock() - time < 3_600_000);
-      if (begun.length >= PER_HOUR) return [429];
+      if (refused >= CODE_TRIES && clock() - refusedAt < REFUSED_MS) return [423];
+      const since = (ms) => begun.filter((time) => clock() - time < ms);
+      if (LIMITS.some(([most, ms]) => since(ms).length >= most)) return [429];
+      begun = since(LIMITS.at(-1)[1]);
       begun.push(clock());
       now = begin(service);
       return [202, shown(now)];
