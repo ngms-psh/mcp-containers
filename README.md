@@ -18,6 +18,10 @@ Each server has its own folder with:
 - the original license text of the server and of anything copied from it, which is also included in the image
 - our own code for that server, if any
 
+## Updates
+
+`./outdated.sh` lists every base image that has a newer build than the one we pin. It is run once a week. A new version of `browser` also needs a new digest in `mitid/Dockerfile`, because `mitid` is built on it.
+
 ## This repository is public
 
 Never commit any of these, and never build them into an image or print them in a build log:
