@@ -42,7 +42,9 @@ With `VAULT_URL` set, it also tests the file. The test has no login of its own, 
 | --- | --- |
 | `no_file`, `bad_file` | There is no file, or it is not a WireGuard file |
 | `no_address` | The name of the home network in the file was not found |
-| `no_answer` | The WireGuard server did not answer. It is off, or it does not know the key |
+| `no_answer` | The WireGuard server did not answer. It is off, or it does not know the client |
+| `wrong_preshared_key` | The server knows the client, but the preshared key in the file is not the one it has |
+| `no_preshared_key` | The server knows the client and wants a preshared key, but the file has none |
 | `no_internet` | The WireGuard server answers, but Quad9 is not reached through it. Most likely a firewall lets nothing out |
 | `no_page` | The internet is reached, but the site did not answer |
 

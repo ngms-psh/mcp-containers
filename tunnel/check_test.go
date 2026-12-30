@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -40,20 +41,32 @@ func TestTheCheckTellsWhatIsWrong(t *testing.T) {
 	}
 	home := pagesAt(ownHome)
 	silent, _ := newServer(t, dns)
+	shared := newKey(t).private
+	secured := pagesAt(ownHome)
+	secured.requirePresharedKey(t, shared)
+	withShared := func(file string, key []byte) string {
+		return file + "PresharedKey = " + base64.StdEncoding.EncodeToString(key) + "\n"
+	}
+	stranger := strings.Replace(home.config, field(home.config, "PrivateKey"), base64.StdEncoding.EncodeToString(newKey(t).private), 1)
 	stopped := newHome(t, names)
 	stopped.device.Close()
 	for name, c := range map[string]struct {
 		file string
 		want result
 	}{
-		"works":         {home.config, result{Works: true, SameAddress: true}},
-		"other address": {pagesAt("93.184.216.99").config, result{Works: true}},
-		"not a page":    {pagesAt("<html>").config, result{Reason: "no_page"}},
-		"firewall":      {silent.config, result{Reason: "no_internet"}},
-		"stopped":       {stopped.config, result{Reason: "no_answer"}},
-		"wrong key":     {strings.Replace(home.config, "PublicKey = ", "PublicKey = AAAA", 1), result{Reason: "bad_file"}},
-		"bad port":      {regexp.MustCompile(`127.0.0.1:\d+`).ReplaceAllString(home.config, "127.0.0.1:99999"), result{Reason: "bad_file"}},
-		"unknown name":  {strings.Replace(home.config, "127.0.0.1:", "findes-ikke.invalid:", 1), result{Reason: "no_address"}},
+		"works":                     {home.config, result{Works: true, SameAddress: true}},
+		"other address":             {pagesAt("93.184.216.99").config, result{Works: true}},
+		"not a page":                {pagesAt("<html>").config, result{Reason: "no_page"}},
+		"firewall":                  {silent.config, result{Reason: "no_internet"}},
+		"preshared key":             {withShared(secured.config, shared), result{Works: true, SameAddress: true}},
+		"wrong preshared key":       {withShared(secured.config, newKey(t).private), result{Reason: "wrong_preshared_key"}},
+		"preshared key not wanted":  {withShared(home.config, shared), result{Reason: "wrong_preshared_key"}},
+		"preshared key is missing":  {secured.config, result{Reason: "no_preshared_key"}},
+		"client the server deleted": {stranger, result{Reason: "no_answer"}},
+		"stopped":                   {stopped.config, result{Reason: "no_answer"}},
+		"wrong key":                 {strings.Replace(home.config, "PublicKey = ", "PublicKey = AAAA", 1), result{Reason: "bad_file"}},
+		"bad port":                  {regexp.MustCompile(`127.0.0.1:\d+`).ReplaceAllString(home.config, "127.0.0.1:99999"), result{Reason: "bad_file"}},
+		"unknown name":              {strings.Replace(home.config, "127.0.0.1:", "findes-ikke.invalid:", 1), result{Reason: "no_address"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -62,6 +75,13 @@ func TestTheCheckTellsWhatIsWrong(t *testing.T) {
 			}
 		})
 	}
+}
+
+// field is one value from a WireGuard file.
+func field(file, name string) string {
+	_, rest, _ := strings.Cut(file, name+" = ")
+	value, _, _ := strings.Cut(rest, "\n")
+	return value
 }
 
 // A made-up Azure: a managed identity and a key vault with one secret.

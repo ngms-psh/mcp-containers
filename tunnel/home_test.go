@@ -38,6 +38,7 @@ var pages = map[string]string{}
 type home struct {
 	config string // the file for our client
 	device *device.Device
+	client string       // the public key of our client, as the device wants it
 	page   atomic.Value // an http.HandlerFunc that answers every page instead
 }
 
@@ -120,10 +121,18 @@ func newServer(t *testing.T, own ...string) (*home, *netstack.Net) {
 	if err := dev.Up(); err != nil {
 		t.Fatal(err)
 	}
-	return &home{device: dev, config: fmt.Sprintf(
+	return &home{device: dev, client: hex.EncodeToString(client.public), config: fmt.Sprintf(
 		"[Interface]\nPrivateKey = %s\nAddress = 192.168.30.2/32\n[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:%d\nAllowedIPs = 0.0.0.0/0\n",
 		base64.StdEncoding.EncodeToString(client.private),
 		base64.StdEncoding.EncodeToString(server.public), port)}, network
+}
+
+// requirePresharedKey turns one on for our client on the server.
+func (h *home) requirePresharedKey(t *testing.T, shared []byte) {
+	t.Helper()
+	if err := h.device.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\npreshared_key=%s\n", h.client, hex.EncodeToString(shared))); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func freePort(t *testing.T) int {
