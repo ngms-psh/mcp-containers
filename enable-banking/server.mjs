@@ -1,0 +1,225 @@
+// Reads bank accounts through Enable Banking, over HTTP. Each call is a POST to its own name, with JSON in
+// and out. `may` decides who can use which, see access.mjs. Balances are never saved or logged.
+import { randomUUID } from "node:crypto";
+import http from "node:http";
+import { pathToFileURL } from "node:url";
+import { z } from "zod";
+
+import { describeAccount, isoDate, simplifyBalances } from "./bankmcp/data.ts";
+import { EnableBankingError, enableBanking, sessionLost } from "./bankmcp/enablebanking.ts";
+import { addSession, isLive } from "./bankmcp/store.ts";
+import { keyVault } from "./vault.mjs";
+
+const MOST = 10_000; // characters in a call
+const DAY = 86_400; // seconds
+const CONSENT = 180 * DAY; // the longest a bank may give
+
+/** What the caller gets instead of an answer. `cause` is only for the log. */
+class Refused extends Error {
+  constructor(status, error, more = {}, cause = undefined) {
+    super(error);
+    Object.assign(this, { status, answer: { error, ...more }, cause });
+  }
+}
+
+/** `store` is the key vault: `sign`, `read` and `write`. */
+export function createServer({ may, store, base = "https://api.enablebanking.com", redirectUrl, psuIp, timeoutMs, log = console.log }) {
+  let state; // as it is in the key vault. Only this program writes it
+  let turn = Promise.resolve();
+  let bank; // the client for the app in `state`
+
+  const vault = async (work) => {
+    try {
+      return await work();
+    } catch (error) {
+      throw new Refused(503, "key_vault_unavailable", {}, error.message);
+    }
+  };
+
+  async function read() {
+    state ??= { sessions: {}, accounts: {}, ...(await vault(() => store.read())) };
+    return state;
+  }
+
+  /** One at a time. Nothing is changed here when it can't be saved. */
+  function update(change) {
+    const work = turn.then(async () => {
+      const next = structuredClone(await read());
+      const result = change(next);
+      await vault(() => store.write(next));
+      state = next;
+      return result;
+    });
+    turn = work.catch(() => {});
+    return work;
+  }
+
+  async function client() {
+    const { app_id: appId } = await read();
+    if (!appId) throw new Refused(409, "not_set_up");
+    if (bank?.appId !== appId) {
+      bank = { appId, ...enableBanking({ base, appId, sign: (text) => vault(() => store.sign(text)), psuIp, timeoutMs }) };
+    }
+    return bank;
+  }
+
+  /** By uid, or by label, name or number. Never a guess between two. */
+  async function find(ref) {
+    const { accounts } = await read();
+    const all = Object.values(accounts);
+    if (!all.length) throw new Refused(409, "not_connected");
+    if (Object.hasOwn(accounts, ref)) return accounts[ref];
+    const needle = ref.trim().toLowerCase();
+    const names = (a) => [a.label, a.name, a.product].filter(Boolean).map((name) => name.toLowerCase());
+    const numbers = (a) => [a.iban, a.other_id].filter(Boolean).map((number) => number.toLowerCase());
+    const exact = all.filter((a) => [...names(a), ...numbers(a)].includes(needle));
+    const found = exact.length ? exact : all.filter((a) => needle && names(a).some((name) => name.includes(needle)));
+    if (found.length !== 1) throw new Refused(found.length ? 409 : 404, found.length ? "ambiguous_account" : "unknown_account");
+    return found[0];
+  }
+
+  /** Asks the bank, and tells the ways it can fail apart. A busy bank must never lead to a new login. */
+  async function ask(name, work, sessionId) {
+    const eb = await client();
+    try {
+      return await work(eb);
+    } catch (error) {
+      if (!(error instanceof EnableBankingError)) throw error;
+      const refuse = (status, code, more = {}) => new Refused(status, code, { bank: name, ...more }, error.summary);
+      if (error.rateLimited) {
+        throw refuse(429, "rate_limited", error.retryAfterSeconds !== undefined && { retry_after_seconds: error.retryAfterSeconds });
+      }
+      if (error.applicationInactive) throw new Refused(409, "app_inactive", {}, error.summary);
+      const lost = sessionId && (await sessionLost(eb, sessionId, error));
+      if (lost) {
+        await mark(sessionId, lost);
+        throw refuse(409, "consent_lost");
+      }
+      throw refuse(502, [401, 403, 410].includes(error.status) ? "bank_refused" : "bank_unavailable");
+    }
+  }
+
+  async function mark(sessionId, status) {
+    if ((await read()).sessions[sessionId]?.status === status) return;
+    await update((next) => next.sessions[sessionId] && (next.sessions[sessionId].status = status));
+  }
+
+  async function balances(account) {
+    const id = account.session_id;
+    const got = await ask(state.sessions[id]?.bank.name, (eb) => eb.getBalances(account.uid), id);
+    await mark(id, "AUTHORIZED"); // an answer proves that the consent works
+    return simplifyBalances(got);
+  }
+
+  const country = z.string().regex(/^[a-z]{2}$/i).transform((code) => code.toUpperCase()); // prettier-ignore
+  const calls = {
+    list_accounts: [
+      { include_balances: z.boolean().default(false) },
+      async ({ include_balances }) => {
+        const { accounts, sessions } = await read();
+        const one = async (account) => {
+          const base = describeAccount(account, sessions[account.session_id]);
+          if (!include_balances) return base;
+          try {
+            const { booked, available, reference_date } = await balances(account);
+            return { ...base, booked, available, balance_date: reference_date };
+          } catch (error) {
+            if (!(error instanceof Refused)) throw error;
+            log(JSON.stringify({ call: "list_accounts", error: error.answer.error, cause: error.cause }));
+            return { ...base, balance_error: error.answer.error };
+          }
+        };
+        return { accounts: await Promise.all(Object.values(accounts).map(one)), as_of: isoDate() };
+      },
+    ],
+    get_balances: [
+      { account: z.string().min(1).max(200) },
+      async ({ account }) => {
+        const found = await find(account);
+        return { account: found.label ?? found.name ?? found.uid, uid: found.uid, ...(await balances(found)) };
+      },
+    ],
+    start_consent: [
+      { bank: z.string().min(1).max(200), country, customer_type: z.enum(["personal", "business"]).default("personal") },
+      async (input) => {
+        const banks = await ask(undefined, (eb) => eb.listAspsps(input.country));
+        const aspsp = banks.find((one) => one.name.toLowerCase() === input.bank.toLowerCase());
+        if (!aspsp) throw new Refused(404, "unknown_bank");
+        const seconds = Math.min(aspsp.maximum_consent_validity ?? CONSENT, CONSENT) - 60;
+        const validUntil = new Date(Date.now() + seconds * 1_000);
+        const login = { state: randomUUID(), bank: { name: aspsp.name, country: aspsp.country }, started: new Date().toISOString() };
+        const { url } = await ask(aspsp.name, (eb) =>
+          eb.startAuthorization({ aspsp, state: login.state, redirectUrl, validUntil, psuType: input.customer_type }),
+        );
+        await update((next) => (next.pending = login));
+        return { url, bank: aspsp.name, consent_valid_until: isoDate(validUntil) };
+      },
+    ],
+    finish_consent: [
+      { state: z.string().min(1).max(200), code: z.string().min(1).max(4_000) },
+      async (input) => {
+        // Taken before it is used, so it works once, also for two calls at the same time.
+        const login = await update((next) => {
+          const { pending } = next;
+          if (pending?.state !== input.state || !isLive(pending)) throw new Refused(409, "unknown_login");
+          delete next.pending;
+          return pending;
+        });
+        const session = await ask(login.bank.name, (eb) => eb.createSession(input.code));
+        await update((next) => addSession(next, session));
+        return { bank: session.aspsp.name, accounts: session.accounts.length };
+      },
+    ],
+  };
+
+  async function answer(name, request) {
+    const [shape, run] = calls[name];
+    let input;
+    try {
+      input = z.strictObject(shape).parse(JSON.parse(await readBody(request)));
+    } catch {
+      throw new Refused(400, "invalid_input"); // never what was sent
+    }
+    return run(input);
+  }
+
+  return http.createServer(async (request, response) => {
+    const name = request.url.slice(1);
+    const send = (status, data) => {
+      response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(data && JSON.stringify(data));
+    };
+    if (name === "health") return send(200, { ok: true });
+    const allowed = await may(request, name).catch(() => 503);
+    if (allowed !== 200) return send(allowed);
+    if (request.method !== "POST" || !Object.hasOwn(calls, name)) return send(404);
+    const began = Date.now();
+    let [status, data, cause] = [200];
+    try {
+      data = await answer(name, request);
+    } catch (error) {
+      if (error instanceof Refused) [status, data, cause] = [error.status, error.answer, error.cause];
+      else [status, data, cause] = [500, { error: "failed" }, error.name];
+    }
+    send(status, data);
+    log(JSON.stringify({ call: name, status, error: data.error, cause, ms: Date.now() - began }));
+  });
+}
+
+async function readBody(request) {
+  let sent = "";
+  for await (const part of request.setEncoding("utf8")) if ((sent += part).length > MOST) throw new Error("too long");
+  return sent;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { entra } = await import("./access.mjs");
+  const { TENANT_ID, CLIENT_ID, CALLERS, VAULT_URL, REDIRECT_URL, PSU_IP } = process.env;
+  if (!VAULT_URL || !REDIRECT_URL || !z.ipv4().safeParse(PSU_IP).success) throw new Error("VAULT_URL, REDIRECT_URL and PSU_IP are needed");
+  createServer({
+    may: entra({ tenant: TENANT_ID, audience: CLIENT_ID, callers: JSON.parse(CALLERS || "{}") }),
+    store: keyVault(VAULT_URL),
+    redirectUrl: REDIRECT_URL,
+    psuIp: PSU_IP,
+  }).listen(8080, () => console.log("ready"));
+}

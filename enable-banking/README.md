@@ -1,0 +1,64 @@
+# enable-banking
+
+Reads a person's bank accounts through [Enable Banking](https://enablebanking.com), over HTTP. It can only read. It is not an MCP server: our own program calls it, and gives the answers to the language model.
+
+- **It only asks when it is asked.** Nothing is fetched in the background, and each call asks the bank again. Every request tells the bank that the person is there, with `PSU_IP` as their address.
+- **Nobody can read the private key.** It is a key in the app's own Azure Key Vault, which signs what Enable Banking needs. The app may use it, but not read it.
+- **Balances are never saved.** The key vault has the consent, the accounts and their labels in one secret. The log has the name of the call, how it went and how long it took.
+- **It checks who calls.** [`access.mjs`](../browser/access.mjs) checks the token from Entra ID, and `CALLERS` has a list for each identity. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
+
+Keep it to one container, because it alone writes the secret.
+
+## Settings
+
+| Variable | |
+| --- | --- |
+| `VAULT_URL` | The Azure Key Vault. It has an RSA key and a secret, both named `enable-banking`. The app's managed identity may sign with the key, and read and write the secret |
+| `REDIRECT_URL` | Where the bank sends the person after the login. It must also be in the app at Enable Banking |
+| `PSU_IP` | The IPv4 address that the person's own computer has on the internet |
+| `TENANT_ID` | The Entra ID tenant that callers come from |
+| `CLIENT_ID` | The app registration of this app. It must use version 2 tokens |
+| `CALLERS` | What each identity may do, by its object ID: `{"<object id>": ["list_accounts", "get_balances"]}`. Everyone else gets `403` |
+
+The secret begins as `{"app_id": "<the app's ID at Enable Banking>"}`.
+
+## Use
+
+Each call is a `POST` to port 8080 with JSON. `/health` needs no token.
+
+| | |
+| --- | --- |
+| `/list_accounts` | `{"include_balances": true}`. An account that can't be read has `balance_error` instead |
+| `/get_balances` | `{"account": "savings"}`. The label, name, number or `uid`. `booked` is what is on the account, and `available` can have credit in it |
+| `/start_consent` | `{"bank": "Nordea", "country": "DK"}`. Gives the `url` where the person logs in |
+| `/finish_consent` | `{"state": "...", "code": "..."}`, which the bank sent back with the person. It works once, for the last login that was started, within an hour |
+
+When it goes wrong, the answer is `{"error": "..."}`, sometimes with `bank`:
+
+| `error` | |
+| --- | --- |
+| `consent_lost` | The person must log in at the bank again |
+| `rate_limited` | The bank has been asked too often. `retry_after_seconds` is there when the bank says it. The consent is fine |
+| `bank_refused`, `bank_unavailable` | Try again later. The consent is fine |
+| `app_inactive` | The app must be activated at Enable Banking |
+| `not_set_up`, `not_connected` | There is no app, or no bank |
+| `unknown_account`, `ambiguous_account`, `unknown_bank`, `unknown_login`, `invalid_input` | |
+| `key_vault_unavailable`, `failed` | |
+
+## BankMCP
+
+`bankmcp` has code from [BankMCP](https://github.com/noskillish/bankmcp) 0.1.17, and the top of each file says what we have changed. `parity.test.mjs` asks the same made-up bank through BankMCP itself and through this, and every field of BankMCP must be the same here. BankMCP is only installed for that test and is not in the image. Read what has changed in it before taking a new version.
+
+## Tests
+
+```bash
+docker build -t browser ../browser
+docker build -t enable-banking .
+docker run --rm -u root -v "$PWD:/tests:ro" enable-banking sh -c 'cp -r /tests /tmp/t && cd /tmp/t && npm ci --ignore-scripts && node --test'
+```
+
+`fake.mjs` is a made-up Enable Banking and a made-up key vault.
+
+## License
+
+The code from BankMCP is under the MIT License. The text is in the image, at `/app/LICENSE.bankmcp`. The packages have theirs in `/app/node_modules`.
