@@ -25,7 +25,7 @@ function recipient(t) {
 }
 
 /** From the latest payment and back, each time to the one with the closest amount. One may have been left out. */
-function chain(latest, before, { least, most, sameAmount }) {
+function chain(latest, before, { least, most }) {
   const found = [latest];
   let skipped = 0;
   for (;;) {
@@ -39,28 +39,45 @@ function chain(latest, before, { least, most, sameAmount }) {
     if (days(one.date, next.date) > most) skipped += 1;
     found.unshift(one);
   }
-  const steps = found.length - 1 - skipped;
-  const changes = found.filter((t, i) => i && t.amount !== found[i - 1].amount).length;
-  if (steps < 2 || (sameAmount && (changes > 1 || steps - changes < 2))) return undefined;
-  return found;
+  return found.length - 1 - skipped >= 2 ? found : [];
+}
+
+/** The same amount every time, but it may have changed once. */
+function fixed(payments) {
+  const changes = payments.filter((t, i) => i && t.amount !== payments[i - 1].amount).length;
+  return changes <= 1 && payments.length - 1 - changes >= 2;
+}
+
+/** A bill that varies. Where there are many other payments to the same one, it is shopping. */
+function bill(payments, left) {
+  if (!payments.length) return false;
+  const others = left.filter((t) => !payments.includes(t) && t.date >= payments[0].date && t.date <= payments.at(-1).date);
+  return others.length <= payments.length / 3;
 }
 
 /** Each payment belongs to one of them only, so two to the same recipient are told apart. */
 function chains(list) {
   const found = [];
   let left = list.toSorted((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  for (const latest of left.toReversed()) {
-    if (!left.includes(latest)) continue;
-    const before = left.filter((t) => t.date < latest.date);
-    const [best] = FREQUENCIES.map((frequency) => ({ frequency, payments: chain(latest, before, frequency) }))
-      .filter((one) => one.payments)
-      .sort((a, b) => b.payments.length - a.payments.length);
-    if (!best) continue;
-    left = left.filter((t) => !best.payments.includes(t));
-    // One that ended before another began is the same payment at an earlier time.
-    if (!found.some((one) => latest.date < one.payments[0].date)) found.push(best);
-  }
-  return found;
+  const take = (frequencies, isOne) => {
+    for (const latest of left.toReversed()) {
+      if (!left.includes(latest)) continue;
+      const before = left.filter((t) => t.date < latest.date);
+      const [best] = frequencies
+        .map((frequency) => ({ frequency, payments: chain(latest, before, frequency) }))
+        .filter((one) => isOne(one.payments, left))
+        .sort((a, b) => b.payments.length - a.payments.length);
+      if (!best) continue;
+      left = left.filter((t) => !best.payments.includes(t));
+      // One that ended before another began is the same payment at an earlier time.
+      if (!found.some((one) => latest.date < one.payments[0].date)) found.push(best);
+    }
+  };
+  take(FREQUENCIES, fixed);
+  take(FREQUENCIES.filter((one) => !one.sameAmount), bill); // prettier-ignore
+  // The same amount again and again, such as a coffee each day, is shopping too.
+  const amount = (one) => one.payments.at(-1).amount;
+  return found.filter((one) => found.filter((other) => amount(other) === amount(one)).length <= (one.frequency.sameAmount ? 1 : 2));
 }
 
 /** `list` has only money out, without transfers between own accounts. One that has stopped is not there. */

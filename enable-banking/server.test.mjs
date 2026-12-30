@@ -696,3 +696,13 @@ test("a weekly payment that costs more, and a recipient with the month in the na
     ["Rengøring", "weekly", -350, -300, "costs more"],
   ]);
 });
+
+test("shopping often in the same shop is not many recurring payments", async () => {
+  const often = Array.from({ length: 130 }, (_, i) => i * 3 + 1);
+  const { told } = await recurring(
+    paid("Netto", ...often.map((back) => [back, 60 + ((back * 7919) % 401)])),
+    paid("Kaffe", ...often.map((back) => [back, 25])),
+    paid("Husleje", [3, 5000], [33, 5000], [64, 5000]),
+  );
+  assert.deepEqual(told.map((one) => one[0]), ["Husleje"]); // prettier-ignore
+});
