@@ -11,10 +11,12 @@ RUN mkdir /out/licenses && cp "$(go env GOROOT)/LICENSE" /out/licenses/go && \
       for file in LICENSE PATENTS AUTHORS; do \
         [ ! -f "$dir/$file" ] || cp "$dir/$file" "/out/licenses/$(echo "$path" | tr / _).$file"; \
       done; \
-    done
+    done && cp /usr/share/doc/ca-certificates/copyright /out/licenses/ca-certificates
 
 FROM scratch
 COPY --from=build /out/licenses /licenses
+# To check the certificates of the site and the key vault when a file is tested.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out/tunnel /tunnel
 USER 65532:65532
 ENTRYPOINT ["/tunnel"]

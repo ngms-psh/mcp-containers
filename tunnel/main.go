@@ -33,6 +33,9 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if vault := os.Getenv("CHECK_VAULT_URL"); vault != "" {
+		return serve(ctx, ":8080", newChecker(keyVault(vault, "wireguard"), addressPage))
+	}
 	config, err := ParseConfig(os.Getenv("WIREGUARD_CONFIG"))
 	if err != nil {
 		return fmt.Errorf("WIREGUARD_CONFIG: %w", err)
@@ -50,18 +53,22 @@ func run() error {
 	if listen == "" {
 		listen = "127.0.0.1:3128"
 	}
-	proxy, err := net.Listen("tcp", listen)
+	return serve(ctx, listen, tunnel)
+}
+
+func serve(ctx context.Context, listen string, handler http.Handler) error {
+	port, err := net.Listen("tcp", listen)
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: tunnel, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(proxy) }()
+	go func() { failed <- server.Serve(port) }()
 	fmt.Println("ready")
 	select {
 	case <-ctx.Done():
 		return server.Close()
 	case err := <-failed:
-		return errors.Join(errors.New("the proxy stopped"), err)
+		return errors.Join(errors.New("the server stopped"), err)
 	}
 }

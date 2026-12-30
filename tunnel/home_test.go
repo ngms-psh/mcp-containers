@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ var pages = map[string]string{}
 type home struct {
 	config string // the file for our client
 	device *device.Device
+	page   atomic.Value // an http.HandlerFunc that answers every page instead
 }
 
 type key struct{ private, public []byte }
@@ -53,26 +55,7 @@ func newKey(t *testing.T) key {
 // newHome starts a WireGuard server with a DNS server and a web server on every address and port 80.
 func newHome(t *testing.T, names map[string][]string) *home {
 	t.Helper()
-	server, client := newKey(t), newKey(t)
-	port := freePort(t)
-	var addresses []netip.Addr
-	for _, a := range []string{site, ownHome, router, dns} {
-		addresses = append(addresses, netip.MustParseAddr(a))
-	}
-	tun, network, err := netstack.CreateNetTUN(addresses, nil, 1420)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
-	t.Cleanup(dev.Close)
-	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\nallowed_ip=192.168.30.2/32\n",
-		hex.EncodeToString(server.private), port, hex.EncodeToString(client.public))); err != nil {
-		t.Fatal(err)
-	}
-	if err := dev.Up(); err != nil {
-		t.Fatal(err)
-	}
-
+	home, network := newServer(t, site, ownHome, router, dns)
 	udp, err := network.ListenUDPAddrPort(netip.MustParseAddrPort(dns + ":53"))
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +71,10 @@ func newHome(t *testing.T, names map[string][]string) *home {
 		t.Fatal(err)
 	}
 	go http.Serve(web, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if page, ok := home.page.Load().(http.HandlerFunc); ok {
+			page(w, r)
+			return
+		}
 		if r.URL.Path == "/slow" { // sends the first part at once and the rest after a while
 			io.WriteString(w, "first ")
 			w.(http.Flusher).Flush()
@@ -108,10 +95,35 @@ func newHome(t *testing.T, names map[string][]string) *home {
 		fmt.Fprintf(w, "%s %s seen from %s", r.Host, r.URL.Path, visitor)
 	}))
 
+	return home
+}
+
+// newServer starts only the WireGuard server. Nothing answers on its addresses.
+func newServer(t *testing.T, own ...string) (*home, *netstack.Net) {
+	t.Helper()
+	server, client := newKey(t), newKey(t)
+	port := freePort(t)
+	var addresses []netip.Addr
+	for _, a := range own {
+		addresses = append(addresses, netip.MustParseAddr(a))
+	}
+	tun, network, err := netstack.CreateNetTUN(addresses, nil, 1420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	t.Cleanup(dev.Close)
+	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\nallowed_ip=192.168.30.2/32\n",
+		hex.EncodeToString(server.private), port, hex.EncodeToString(client.public))); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.Up(); err != nil {
+		t.Fatal(err)
+	}
 	return &home{device: dev, config: fmt.Sprintf(
 		"[Interface]\nPrivateKey = %s\nAddress = 192.168.30.2/32\n[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:%d\nAllowedIPs = 0.0.0.0/0\n",
 		base64.StdEncoding.EncodeToString(client.private),
-		base64.StdEncoding.EncodeToString(server.public), port)}
+		base64.StdEncoding.EncodeToString(server.public), port)}, network
 }
 
 func freePort(t *testing.T) int {
