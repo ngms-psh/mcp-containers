@@ -84,14 +84,22 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           # An old run that is started again must not move the tag main back.
           newest="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          # Right after a push, the registry sometimes says that it does not know what it just got.
+          push() {
+            for wait in 5 15 30; do
+              if docker push --quiet "$1"; then return; fi
+              sleep "$wait"
+            done
+            docker push --quiet "$1"
+          }
           for image in tunnel browser groceries mitid; do
             name="ghcr.io/$GITHUB_REPOSITORY/$image"
             docker tag "$image" "$name:$GITHUB_SHA"
-            docker push --quiet "$name:$GITHUB_SHA"
+            push "$name:$GITHUB_SHA"
             docker inspect --format '{{index .RepoDigests 0}}' "$name:$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
             if [ "$newest" = "$GITHUB_SHA" ]; then
               docker tag "$image" "$name:main"
-              docker push --quiet "$name:main"
+              push "$name:main"
             fi
           done
 
