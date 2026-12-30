@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import http from "node:http";
+import { afterEach, test } from "node:test";
+
+import { CODE, PASSWORD, USER } from "./fake.mjs";
+import { createServer, keyVault } from "./server.mjs";
+import { SERVICES } from "./services.mjs";
+
+const open = [];
+afterEach(() => open.splice(0).forEach((server) => (server.close(), server.closeAllConnections())));
+
+async function listen(server) {
+  open.push(server);
+  await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+/** The server with a login that asks for codes until one is right. */
+async function start(options = {}) {
+  const log = [];
+  const runs = [];
+  const run = async (given) => {
+    runs.push(given);
+    let last = null;
+    for (const attempt of [1, 2]) {
+      const code = await given.askForCode(attempt, last);
+      if (given.signal.aborted) return { ok: false, reason: "cancelled" };
+      if (!code) return { ok: false, reason: "no_code" };
+      if (code === CODE) return { ok: true, loggedOff: true, step: "off", words: [], times: { ready: 1 } };
+      last = "wrong_code";
+    }
+    return { ok: false, reason: last };
+  };
+  const credentials = async () => ({ user: USER, password: PASSWORD });
+  const url = await listen(createServer({ run, credentials, log: (line) => log.push(line), ...options }));
+  const call = async (method, path, data) => {
+    const answer = await fetch(url + path, { method, body: data && JSON.stringify(data) });
+    const text = await answer.text();
+    return { status: answer.status, text, ...(text && JSON.parse(text)) };
+  };
+  const until = async (id, state) => {
+    for (;;) {
+      const now = await call("GET", `/login/${id}`);
+      if (now.state === state) return now;
+      await new Promise((again) => setTimeout(again, 10));
+    }
+  };
+  return { call, until, log, runs };
+}
+
+test("a login with one wrong code", async () => {
+  const { call, until, log, runs } = await start();
+  const { status, id } = await call("POST", "/login", { service: "sundhed" });
+  assert.equal(status, 202);
+  const first = await until(id, "code");
+  assert.deepEqual([first.attempt, first.of, first.last], [1, 2, null]);
+  assert.equal((await call("POST", `/login/${id}/code`, { code: "000000" })).status, 202);
+  const second = await until(id, "code");
+  assert.deepEqual([second.attempt, second.last], [2, "wrong_code"]);
+  await call("POST", `/login/${id}/code`, { code: CODE });
+  const done = await until(id, "done");
+  assert.deepEqual([done.ok, done.reason, done.logged_off], [true, null, true]);
+  assert.equal(runs[0].service, SERVICES.sundhed);
+  assert.equal(log.length, 1);
+  for (const secret of [USER, PASSWORD, CODE, "000000"]) assert.ok(!(log[0] + done.text).includes(secret));
+});
+
+test("only six digits, only when they are asked for", async () => {
+  const { call, until } = await start();
+  const { id } = await call("POST", "/login", { service: "sundhed" });
+  await until(id, "code");
+  for (const code of ["12345", "1234567", "12345a", 123456, null]) {
+    assert.equal((await call("POST", `/login/${id}/code`, { code })).status, 400);
+  }
+  await call("POST", `/login/${id}/code`, { code: CODE });
+  await until(id, "done");
+  assert.equal((await call("POST", `/login/${id}/code`, { code: CODE })).status, 409);
+});
+
+test("no other services, addresses or logins", async () => {
+  const { call, runs } = await start();
+  for (const service of ["nordea", "https://example.com", "constructor", undefined]) {
+    assert.equal((await call("POST", "/login", { service })).status, 400);
+  }
+  for (const path of ["/", "/login/x", "/health/x", "/login/x/code"]) {
+    assert.equal((await call("GET", path)).status, 404);
+  }
+  assert.equal((await call("GET", "/health")).status, 200);
+  assert.equal(runs.length, 0);
+});
+
+test("a new login stops the one before", async () => {
+  const { call, until, log } = await start();
+  const one = await call("POST", "/login", { service: "sundhed" });
+  await until(one.id, "code");
+  const two = await call("POST", "/login", { service: "sundhed" });
+  await until(two.id, "code");
+  assert.match(log[0], /cancelled/);
+  assert.equal((await call("GET", `/login/${one.id}`)).status, 404);
+  assert.equal((await call("DELETE", `/login/${two.id}`)).status, 204);
+  assert.equal((await until(two.id, "done")).reason, "cancelled");
+});
+
+test("it stops when nobody types the code, or nobody asks any more", async () => {
+  const slow = await start({ codeMs: 30 });
+  const { id } = await slow.call("POST", "/login", { service: "sundhed" });
+  assert.equal((await slow.until(id, "done")).reason, "no_code");
+  const left = await start({ aloneMs: 100 });
+  await left.call("POST", "/login", { service: "sundhed" });
+  await new Promise((later) => setTimeout(later, 1_300));
+  assert.match(left.log[0], /cancelled/);
+});
+
+test("without a user ID and password there is no login", async () => {
+  const none = await start({ credentials: async () => null });
+  const one = await none.call("POST", "/login", { service: "sundhed" });
+  assert.equal((await none.until(one.id, "done")).reason, "no_login");
+  const broken = await start({ credentials: () => Promise.reject(new Error(PASSWORD)) });
+  const two = await broken.call("POST", "/login", { service: "sundhed" });
+  assert.equal((await broken.until(two.id, "done")).reason, "failed");
+  assert.ok(!broken.log[0].includes(PASSWORD));
+});
+
+test("the user ID and password come from the key vault with the app's own identity", async () => {
+  let value, status = 200; // prettier-ignore
+  const vault = await listen(
+    http.createServer((request, response) => {
+      const url = new URL(request.url, "http://x");
+      if (url.pathname === "/token") {
+        assert.equal(request.headers["x-identity-header"], "h");
+        assert.equal(url.searchParams.get("client_id"), "c");
+        return response.end(JSON.stringify({ access_token: "t" }));
+      }
+      assert.equal(url.pathname, "/secrets/mitid");
+      assert.equal(request.headers.authorization, "Bearer t");
+      response.writeHead(status).end(JSON.stringify({ value }));
+    }),
+  );
+  const read = keyVault(`${vault}/`, { IDENTITY_ENDPOINT: `${vault}/token`, IDENTITY_HEADER: "h", AZURE_CLIENT_ID: "c" });
+  value = JSON.stringify({ user: USER, password: PASSWORD });
+  assert.deepEqual(await read(), { user: USER, password: PASSWORD });
+  value = "slettet";
+  assert.equal(await read(), null);
+  status = 404;
+  assert.equal(await read(), null);
+  status = 403;
+  await assert.rejects(read);
+});

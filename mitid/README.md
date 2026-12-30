@@ -1,0 +1,43 @@
+# mitid
+
+Logs a person in with MitID and a code display, in our own [browser](../browser), on the sites in `services.mjs`. For now that is only sundhed.dk. All of the browser's traffic goes through the [tunnel](../tunnel) in the same app.
+
+The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. The login is then used for nothing: it logs off again and tells whether it worked.
+
+- **Only its own sites.** The addresses are fixed in `services.mjs`. A small proxy in front of the tunnel (`gate.mjs`) stops everything else, also redirects.
+- **Nothing is typed before two checks:** that the address is MitID's, and that MitID says which site the login is to. They are done again before every field.
+- **At most two codes and one password.** Three wrong codes in a row lock a code display for a while.
+- **It never works around MitID.** If MitID wants a QR code, refuses the browser or shows a page we do not know, the login stops.
+- **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. No pictures are taken.
+
+It has no login of its own, so the app must have one in front. Keep it to one container, because it holds one login at a time.
+
+## Settings
+
+| Variable | |
+| --- | --- |
+| `VAULT_URL` | The Azure Key Vault with the secret `mitid`: `{"user": "...", "password": "..."}`. It is read for each login with the container app's managed identity |
+| `AZURE_CLIENT_ID` | The client ID of the identity, if it is a user-assigned one |
+| `TUNNEL` | The address of the tunnel. `http://127.0.0.1:3128` if not set |
+
+## Use
+
+It answers on port 8080, and at `/health`.
+
+| | |
+| --- | --- |
+| `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on |
+| `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
+| `POST /login/{id}/code` | `{"code": "123456"}`, when `state` is `code` |
+| `DELETE /login/{id}` | Stops it |
+
+`state` is `starting`, `code` (MitID is ready for a code, and has 3 minutes to get it), `checking` or `done`. With `code` comes `attempt`, and `last` is why the code before was refused. With `done` comes `ok`, `logged_off` and `reason`, which is one of `REASONS` in `login.mjs`, or `no_login` when the key vault has none. `times` has the seconds until MitID was ready for the code and until the person was logged in.
+
+## Tests
+
+`fake.mjs` is a made-up MitID with the same words and order as the real one. The tests run in the image, with the browser it has:
+
+```bash
+docker build -t mitid .
+docker run --rm -u root -v "$PWD:/tests:ro" --entrypoint sh mitid -c 'cp /tests/*.mjs . && node --test'
+```

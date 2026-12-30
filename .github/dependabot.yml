@@ -8,7 +8,7 @@ updates:
     directory: /groceries
     schedule: { interval: weekly }
   - package-ecosystem: docker
-    directories: [/tunnel, /browser, /groceries]
+    directories: [/tunnel, /browser, /groceries, /mitid]
     schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: /
