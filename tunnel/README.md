@@ -15,7 +15,8 @@ It is a userspace program and needs no special rights.
 
 | Variable | |
 | --- | --- |
-| `VAULT_URL` | The Azure Key Vault with the client's WireGuard file as the secret `wireguard`. It is read with the container app's managed identity. `DNS` and `AllowedIPs` in the file are ignored |
+| `VAULT_URL` | The Azure Key Vault with the client's WireGuard file as a secret, named `wireguard` unless `VAULT_SECRET` says otherwise. It is read with the container app's managed identity. `DNS` and `AllowedIPs` in the file are ignored |
+| `VAULT_SECRET` | The name of that secret, when several apps share one key vault. `wireguard` if not set |
 | `CHECK_LISTEN` | Where the [test of the file](#does-the-file-work) listens. `127.0.0.1:8081` if not set |
 | `WIREGUARD_CONFIG` | The file itself, when there is no `VAULT_URL`. It is a key, so give it as a secret and only to this container. There is then no test |
 | `LISTEN` | Where the proxy listens. `127.0.0.1:3128` if not set, so only containers in the same app reach it |
