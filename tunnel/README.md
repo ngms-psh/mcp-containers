@@ -6,7 +6,7 @@ An HTTP proxy that sends everything through a home network over WireGuard. It ru
 - Names are looked up through the tunnel, by [Quad9](https://www.quad9.net). Only the address of the home network itself is looked up outside it.
 - Only public IPv4 addresses are reached, on port 80, 443 and from 1024 up. The home's own public address is refused. The address that was checked is the one connected to.
 - If the home network is down, nothing goes another way. A page fails after 6 seconds, and connections that are already open are closed.
-- The address of the home network is looked up once, when the container starts. Start it again if the address changes.
+- The address of the home network is looked up when the tunnel opens. If the address changes, start the container again or [test the file](#does-the-file-work).
 - Nothing about the sites is logged.
 
 It is a userspace program and needs no special rights.
@@ -15,9 +15,12 @@ It is a userspace program and needs no special rights.
 
 | Variable | |
 | --- | --- |
-| `WIREGUARD_CONFIG` | The client's WireGuard file. It is a key, so give it as a secret and only to this container. `DNS` and `AllowedIPs` are ignored |
-| `CHECK_VAULT_URL` | Turns the image into the server that [tests a file](#does-the-file-work). The other two are then not used |
+| `VAULT_URL` | The Azure Key Vault with the client's WireGuard file as the secret `wireguard`. It is read with the container app's managed identity. `DNS` and `AllowedIPs` in the file are ignored |
+| `CHECK_LISTEN` | Where the [test of the file](#does-the-file-work) listens. `127.0.0.1:8081` if not set |
+| `WIREGUARD_CONFIG` | The file itself, when there is no `VAULT_URL`. It is a key, so give it as a secret and only to this container. There is then no test |
 | `LISTEN` | Where the proxy listens. `127.0.0.1:3128` if not set, so only containers in the same app reach it |
+
+With `VAULT_URL`, the container also starts when there is no file. The proxy answers `503` until there is a file that can be used.
 
 ## Is it us or the site?
 
@@ -27,9 +30,9 @@ A refused address gives `403`, and one that does not answer gives `502`.
 
 ## Does the file work?
 
-With `CHECK_VAULT_URL` set, the same image is instead a small server on port 8080 that tests a file. It has no login of its own, so put one in front.
+With `VAULT_URL` set, it also tests the file. The test has no login of its own, so never let others reach it without one in front.
 
-`POST /check` reads the secret `wireguard` from that Azure Key Vault with the container app's managed identity, opens the tunnel, asks a site which address it sees and closes it again. A file in the body is tested instead of the one in the key vault. Someone else using the same file at that moment is interrupted.
+`POST /check` reads the file again and asks a site which address it sees. It uses the connection that is already open, so a page that is loading is not interrupted. If the file is new or the home network is down, the tunnel is opened again. A file in the body is tested instead of the one in the key vault, in a connection of its own. Someone else using that file at that moment is interrupted.
 
 ```json
 {"works": false, "reason": "no_answer", "same_address": false}

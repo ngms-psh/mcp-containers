@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,7 +20,12 @@ func checked(t *testing.T, file string) result {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
-	return checkFile(ctx, file, "http://side.dk/address", netip.MustParseAddr(ownHome))
+	tunnel, reason := open(ctx, file, []netip.Addr{netip.MustParseAddr(ownHome)})
+	if tunnel == nil {
+		return result{Reason: reason}
+	}
+	defer tunnel.Close()
+	return tunnel.check(ctx, "http://side.dk/address")
 }
 
 func TestTheCheckTellsWhatIsWrong(t *testing.T) {
@@ -80,12 +88,13 @@ func TestTheServerTestsTheNewestFileInTheKeyVault(t *testing.T) {
 	home := newHome(t, map[string][]string{"side.dk.": {site}})
 	home.page.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, ownHome) }))
 	secret := ""
-	c := newChecker(keyVault(azure(t, &secret), "wireguard"), "http://side.dk/", netip.MustParseAddr(ownHome))
+	k := newKeeper(keyVault(azure(t, &secret), "wireguard"), "http://side.dk/", netip.MustParseAddr(ownHome))
 	ask := func(method, path, body string) (int, string) {
 		w := httptest.NewRecorder()
-		c.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		k.checks().ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
 		return w.Code, strings.TrimSpace(w.Body.String())
 	}
+	defer k.close()
 	works := `{"works":true,"reason":"","same_address":true}`
 
 	if _, got := ask("POST", "/check", ""); got != `{"works":false,"reason":"no_file","same_address":false}` {
@@ -106,14 +115,14 @@ func TestTheServerTestsTheNewestFileInTheKeyVault(t *testing.T) {
 	if code, _ := ask("POST", "/check", ""); code != 502 {
 		t.Errorf("without a login: %d", code)
 	}
-	if code, _ := ask("GET", "/check", ""); code != 404 {
+	if code, _ := ask("GET", "/check", ""); code != 405 {
 		t.Errorf("GET: %d", code)
 	}
 }
 
 func TestAStalledCallerHoldsNobodyUp(t *testing.T) {
-	c := newChecker(func(context.Context) (string, error) { return "", nil }, "")
-	server := httptest.NewServer(c)
+	k := newKeeper(func(context.Context) (string, error) { return "", nil }, "")
+	server := httptest.NewServer(k.checks())
 	defer server.Close()
 	stalled, err := net.Dial("tcp", server.Listener.Addr().String())
 	if err != nil {
@@ -128,4 +137,123 @@ func TestAStalledCallerHoldsNobodyUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer.Body.Close()
+}
+
+func TestTheProxyUsesTheFileInTheKeyVault(t *testing.T) {
+	names := map[string][]string{"side.dk.": {site}}
+	says := func(what string) *home {
+		h := newHome(t, names)
+		h.page.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, what) }))
+		return h
+	}
+	home, other := says("hjemme"), says("et andet sted")
+	secret := ""
+	k := newKeeper(keyVault(azure(t, &secret), "wireguard"), "http://side.dk/")
+	defer k.close()
+	front := httptest.NewServer(k)
+	defer front.Close()
+	address, _ := url.Parse(front.URL)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(address)}, Timeout: 20 * time.Second}
+	check := func() {
+		k.checks().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/check", nil))
+	}
+
+	if code, _ := get(t, client, "http://side.dk/"); code != 503 {
+		t.Errorf("without a file: %d", code)
+	}
+	secret = home.config
+	if _, got := get(t, client, "http://side.dk/"); got != "hjemme" {
+		t.Errorf("the file came later: %q", got)
+	}
+	open := k.now.Load()
+	check()
+	if k.now.Load() != open {
+		t.Error("the check opened the connection again and interrupted what went through it")
+	}
+	secret = other.config
+	check()
+	if _, got := get(t, client, "http://side.dk/"); got != "et andet sted" {
+		t.Errorf("a new file: %q", got)
+	}
+	secret = "slettet"
+	check()
+	if code, _ := get(t, client, "http://side.dk/"); code != 503 {
+		t.Errorf("a deleted file: %d", code)
+	}
+}
+
+func TestACheckDoesNotInterruptWhatIsLoading(t *testing.T) {
+	home := newHome(t, map[string][]string{"side.dk.": {site}})
+	more := make(chan struct{})
+	home.page.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "først ")
+		w.(http.Flusher).Flush()
+		if r.URL.Path == "/langsom" {
+			<-more
+		}
+		fmt.Fprint(w, "sidst")
+	}))
+	secret := home.config
+	k := newKeeper(keyVault(azure(t, &secret), "wireguard"), "http://side.dk/")
+	defer k.close()
+	front := httptest.NewServer(k)
+	defer front.Close()
+	address, _ := url.Parse(front.URL)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(address)}, Timeout: 20 * time.Second}
+	loading, err := client.Get("http://side.dk/langsom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loading.Body.Close()
+
+	k.checks().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/check", nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	k.read = func(context.Context) (string, error) {
+		cancel() // the caller gives up
+		return home.config, nil
+	}
+	time.Sleep(quietBeforeProbe + 100*time.Millisecond)
+	k.checks().ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "POST", "/check", nil))
+	close(more)
+	if body, err := io.ReadAll(loading.Body); err != nil || string(body) != "først sidst" {
+		t.Errorf("got %q, %v", body, err)
+	}
+}
+
+func TestANewFileCanBeTakenIntoUseWhilePagesLoad(t *testing.T) {
+	names := map[string][]string{"side.dk.": {site}}
+	files := []string{newHome(t, names).config, newHome(t, names).config}
+	secret := files[0]
+	k := newKeeper(keyVault(azure(t, &secret), "wireguard"), "http://side.dk/")
+	stop := make(chan struct{})
+	var all sync.WaitGroup
+	for range 64 {
+		all.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if tunnel := k.now.Load(); tunnel != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+						tunnel.lookup(ctx, "side.dk")
+						cancel()
+					}
+				}
+			}
+		})
+	}
+	for i := range 30 {
+		secret = files[i%2]
+		k.lock(context.Background())
+		if _, reason, err := k.renew(context.Background()); reason != "" || err != nil {
+			t.Errorf("%s %v", reason, err)
+		}
+		k.unlock()
+		time.Sleep(30 * time.Millisecond)
+	}
+	k.close()
+	k.close()
+	close(stop)
+	all.Wait()
 }

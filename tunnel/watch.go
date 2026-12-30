@@ -60,6 +60,13 @@ func (w *watch) quiet() bool {
 	return len(w.open) > 0 && time.Since(w.arrived) > quietBeforeProbe
 }
 
+// silent says whether nothing has arrived for a while, also when nothing is open.
+func (w *watch) silent() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return time.Since(w.arrived) > quietBeforeProbe
+}
+
 func (w *watch) sentSince(t time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

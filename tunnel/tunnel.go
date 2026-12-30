@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -34,6 +35,7 @@ type Tunnel struct {
 	forward *httputil.ReverseProxy
 	watch   *watch
 	stopped chan struct{}
+	once    sync.Once
 }
 
 // Open connects to the home network in the background. Nothing goes another way if it is down.
@@ -69,9 +71,14 @@ func Open(ctx context.Context, c *Config) (*Tunnel, error) {
 	return t, nil
 }
 
+// Close lets go of the home network. The device is only taken down and not closed, because the library
+// panics if something is sent at that moment. The little it still holds is freed when the program stops.
 func (t *Tunnel) Close() {
-	close(t.stopped)
-	t.device.Close()
+	t.once.Do(func() {
+		close(t.stopped)
+		t.watch.closeAll()
+		t.device.Down()
+	})
 }
 
 func (t *Tunnel) dial(ctx context.Context, _, address string) (net.Conn, error) {
