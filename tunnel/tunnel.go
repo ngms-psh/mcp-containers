@@ -12,7 +12,9 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -36,6 +38,9 @@ type Tunnel struct {
 	watch   *watch
 	stopped chan struct{}
 	once    sync.Once
+
+	shared  bool         // whether the file has a preshared key
+	refused *atomic.Bool // whether we refused an answer from the server. See listen
 }
 
 // Open connects to the home network in the background. Nothing goes another way if it is down.
@@ -48,8 +53,8 @@ func Open(ctx context.Context, c *Config) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The log of the device can name addresses, so it is silent.
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	refused := new(atomic.Bool)
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), listen(refused))
 	settings := fmt.Sprintf(
 		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n",
 		hex.EncodeToString(c.privateKey), hex.EncodeToString(c.publicKey), home)
@@ -60,7 +65,8 @@ func Open(ctx context.Context, c *Config) (*Tunnel, error) {
 		dev.Close()
 		return nil, errors.New("WireGuard did not start")
 	}
-	t := &Tunnel{device: dev, network: network, own: c.Own, stopped: make(chan struct{})}
+	t := &Tunnel{device: dev, network: network, own: c.Own, stopped: make(chan struct{}),
+		shared: c.presharedKey != nil, refused: refused}
 	t.watch = &watch{up: func() bool { return t.up(context.Background()) }}
 	go t.watch.run(t.stopped)
 	t.forward = &httputil.ReverseProxy{
@@ -69,6 +75,20 @@ func Open(ctx context.Context, c *Config) (*Tunnel, error) {
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) { refuse(w, err) },
 	}
 	return t, nil
+}
+
+// listen is the log of the device. It writes nothing, because the log can name addresses. It only notes
+// that the server answered and that the answer could not be read. The server does not answer unless it
+// knows our key and we know its key, so then the preshared keys are not the same.
+func listen(refused *atomic.Bool) *device.Logger {
+	return &device.Logger{
+		Verbosef: func(format string, _ ...any) {
+			if strings.HasPrefix(format, "Received invalid response message") {
+				refused.Store(true)
+			}
+		},
+		Errorf: device.DiscardLogf,
+	}
 }
 
 // Close lets go of the home network. The device is only taken down and not closed, because the library

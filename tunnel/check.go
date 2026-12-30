@@ -29,7 +29,8 @@ const (
 type result struct {
 	Works bool `json:"works"`
 	// Reason is empty when it works. Otherwise: no_file, bad_file, no_address (the name of the home
-	// network was not found), no_answer (from the WireGuard server), no_internet (the server answers,
+	// network was not found), no_answer (from the WireGuard server), wrong_preshared_key,
+	// no_preshared_key (the server wants one, and the file has none), no_internet (the server answers,
 	// but lets nothing out) or no_page.
 	Reason string `json:"reason"`
 	// SameAddress says whether sites see the address that the file points to.
@@ -64,6 +65,12 @@ func (t *Tunnel) check(ctx context.Context, page string) result {
 	if !online {
 		if t.answered() {
 			return result{Reason: "no_internet"}
+		}
+		if t.refused.Load() && t.shared {
+			return result{Reason: "wrong_preshared_key"}
+		}
+		if t.refused.Load() {
+			return result{Reason: "no_preshared_key"}
 		}
 		return result{Reason: "no_answer"}
 	}
