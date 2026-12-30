@@ -1,10 +1,12 @@
-# Tests every image. On main they are also published, and the summary shows the digest to deploy.
+# Tests every image. On main they are also published, and the tag main is then the newest that passed.
+# Small updates from Dependabot are merged when the tests pass. The rest wait for a person.
 name: Images
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch: # builds and publishes right away. Also started after a merge below
 
 permissions:
   contents: read
@@ -28,6 +30,7 @@ jobs:
         with:
           go-version-file: tunnel/go.mod
           cache-dependency-path: tunnel/go.sum
+      - run: .github/small_update_test.sh
       - run: docker build -t tunnel tunnel && docker build -t browser browser && docker build -t groceries groceries && docker build -t mitid mitid
       - run: sudo sysctl net.ipv4.ip_unprivileged_port_start=53 # the test runs a DNS server
       - run: test -z "$(gofmt -l .)" && go vet -tags browser . && go test -race -tags browser .
@@ -46,7 +49,7 @@ jobs:
           curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8081/health
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8081/login)" = 401
       - name: Publish
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -55,5 +58,36 @@ jobs:
             name="ghcr.io/$GITHUB_REPOSITORY/$image:$GITHUB_SHA"
             docker tag "$image" "$name"
             docker push --quiet "$name"
+            docker tag "$image" "${name%:*}:main"
+            docker push --quiet "${name%:*}:main"
             docker inspect --format '{{index .RepoDigests 0}}' "$name" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+
+  # Never runs code from the pull request: the script comes from main.
+  merge:
+    needs: images
+    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # a merge by this token does not start the build on main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TESTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$(.github/small_update.sh "$BRANCH" "$TITLE")" != yes ]; then
+            echo "Not a small update, so it waits for a person." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh pr merge "$NUMBER" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$TESTED"
+          gh workflow run images.yml --repo "$GITHUB_REPOSITORY" --ref main

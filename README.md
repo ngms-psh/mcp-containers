@@ -20,7 +20,9 @@ Each server has its own folder with:
 
 ## Updates
 
-`./outdated.sh` lists every base image that has a newer build than the one we pin. It is run once a week. A new version of `browser` also needs a new digest in `mitid/Dockerfile`, because `mitid` is built on it.
+Dependabot looks for new versions once a week. When the tests pass, small updates are merged and published automatically (`.github/small_update.sh`). Larger ones, and new versions of GitHub Actions and `handle-mcp`, wait for a person.
+
+The tag `main` is always the newest image that passed, and it is deployed without anyone looking at it first. A change here must therefore work with the programs that already use the container.
 
 ## This repository is public
 

@@ -43,6 +43,7 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 `fake.mjs` is a made-up MitID with the same words and order as the real one. The tests run in the image, with the browser it has:
 
 ```bash
+docker build -t browser ../browser
 docker build -t mitid .
 docker run --rm -u root -v "$PWD:/tests:ro" --entrypoint sh mitid -c 'cp /tests/*.mjs . && node --test'
 ```
