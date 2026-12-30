@@ -5,7 +5,7 @@ import http from "node:http";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
-import { describeAccount, isoDate, simplifyBalances } from "./bankmcp/data.ts";
+import { daysLeft, describeAccount, isoDate, simplifyBalances } from "./bankmcp/data.ts";
 import { EnableBankingError, enableBanking, sessionLost } from "./bankmcp/enablebanking.ts";
 import { addSession, isLive } from "./bankmcp/store.ts";
 import { VaultError, keyVault } from "./vault.mjs";
@@ -131,6 +131,95 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
 
   const country = z.string().regex(/^[a-z]{2}$/i).transform((code) => code.toUpperCase()); // prettier-ignore
   const calls = {
+    get_app: [
+      {},
+      async () => ({ app_id: (await read()).app_id ?? null, public_key: await vault(() => store.publicKey()), redirect_url: redirectUrl }),
+    ],
+    set_app: [
+      { app_id: z.guid().transform((id) => id.toLowerCase()) },
+      ({ app_id }) =>
+        update((next) => {
+          // A consent belongs to the app it was given to.
+          if (next.app_id !== app_id && Object.keys(next.sessions).length) throw new Refused(409, "connected");
+          next.app_id = app_id;
+          return { app_id };
+        }),
+    ],
+    list_banks: [
+      { country, search: z.string().max(200).default("") },
+      async ({ country, search }) => {
+        const banks = await ask(undefined, (eb) => eb.listAspsps(country));
+        return {
+          banks: banks
+            .filter((one) => one.name.toLowerCase().includes(search.toLowerCase()))
+            .sort((a, b) => a.name.localeCompare(b.name, "da"))
+            .map((one) => ({
+              name: one.name,
+              country: one.country,
+              max_consent_days: one.maximum_consent_validity ? Math.floor(one.maximum_consent_validity / DAY) : null,
+              customer_types: one.psu_types ?? ["personal"],
+              beta: one.beta ?? false,
+            })),
+        };
+      },
+    ],
+    // For the web app, which may not see a balance. `checked` is false when only the saved status is known.
+    consent_status: [
+      {},
+      async () => {
+        const one = async (session) => {
+          const status = await ask(session.bank.name, (eb) => eb.getSession(session.id), session.id).then(
+            (found) => found.status,
+            (error) => {
+              if (error instanceof Refused) return error.answer.error === "consent_lost" ? "LOST" : undefined;
+              throw error;
+            },
+          );
+          if (status && status !== "LOST") await mark(session.id, status);
+          const { sessions, accounts } = await read();
+          return {
+            bank: `${session.bank.name} (${session.bank.country})`,
+            status: sessions[session.id]?.status ?? session.status,
+            checked: status !== undefined,
+            valid_until: isoDate(new Date(session.valid_until)),
+            days_left: daysLeft(session.valid_until),
+            accounts: Object.values(accounts).filter((a) => a.session_id === session.id).map((a) => describeAccount(a, session)),
+          };
+        };
+        return { banks: await Promise.all(Object.values((await read()).sessions).map(one)) };
+      },
+    ],
+    // Ends every consent, and a login that has begun. One that could not be ended is kept, so it can be tried again.
+    disconnect: [
+      {},
+      async () => {
+        await update((next) => delete next.pending);
+        for (const session of Object.values((await read()).sessions)) {
+          await ask(session.bank.name, (eb) => eb.deleteSession(session.id), session.id).catch((error) => {
+            if (error.answer?.error !== "consent_lost") throw error;
+          });
+          await update((next) => {
+            delete next.sessions[session.id];
+            for (const a of Object.values(next.accounts)) if (a.session_id === session.id) delete next.accounts[a.uid];
+          });
+        }
+        return { ok: true };
+      },
+    ],
+    set_account_label: [
+      { account: z.string().min(1).max(200), label: z.string().trim().max(60) }, // empty removes it
+      async ({ account, label }) => {
+        const { uid } = await find(account);
+        return update((next) => {
+          const same = (a) => a.uid !== uid && a.label?.toLowerCase() === label.toLowerCase();
+          if (label && Object.values(next.accounts).some(same)) throw new Refused(409, "label_taken");
+          if (!next.accounts[uid]) throw new Refused(404, "unknown_account");
+          if (label) next.accounts[uid].label = label;
+          else delete next.accounts[uid].label;
+          return { ok: true, uid, label: label || null };
+        });
+      },
+    ],
     list_accounts: [
       { include_balances: z.boolean().default(false) },
       async ({ include_balances }) => {

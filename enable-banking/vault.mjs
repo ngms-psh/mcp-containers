@@ -1,6 +1,6 @@
 // The app's own key vault. It has the key that signs for Enable Banking, which nobody can read, and one
 // secret with what must be remembered: the bank consent and the accounts, but never an amount.
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 
 const NAME = "enable-banking"; // of both the key and the secret
 
@@ -10,7 +10,7 @@ export class VaultError extends Error {}
 export function keyVault(vault, env = process.env) {
   const base = new URL(vault).origin;
   let token = { value: "", until: 0 };
-  let key; // the address of the newest version
+  let found; // the newest version of the key. Only the public part can be read
 
   async function access() {
     if (Date.now() / 1_000 > token.until - 300) {
@@ -38,12 +38,21 @@ export function keyVault(vault, env = process.env) {
     return answer.json();
   }
 
+  async function key() {
+    found ??= (await ask("GET", `${base}/keys/${NAME}`))?.key;
+    if (!found?.kid.startsWith(`${base}/keys/${NAME}/`)) throw new VaultError("no key");
+    return found;
+  }
+
   return {
+    /** For the app at Enable Banking, as PEM. */
+    async publicKey() {
+      const { n, e } = await key();
+      return createPublicKey({ key: { kty: "RSA", n, e }, format: "jwk" }).export({ type: "spki", format: "pem" });
+    },
     async sign(text) {
-      key ??= (await ask("GET", `${base}/keys/${NAME}`))?.key.kid;
-      if (!key?.startsWith(`${base}/keys/${NAME}/`)) throw new VaultError("no key");
       const digest = createHash("sha256").update(text).digest("base64url");
-      return Buffer.from((await ask("POST", `${key}/sign`, { alg: "RS256", value: digest })).value, "base64url");
+      return Buffer.from((await ask("POST", `${(await key()).kid}/sign`, { alg: "RS256", value: digest })).value, "base64url");
     },
     /** Null when nothing has been saved. */
     async read() {

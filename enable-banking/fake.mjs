@@ -4,7 +4,7 @@ import http from "node:http";
 
 export const APP = "11111111-2222-3333-4444-555555555555";
 export const SECRETS = ["Erna Eksempel", "DK5000400440116243", "DK9520000123456789", "Lønkonto", "4321.09", "4321,09", "1234.5"];
-const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+export const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
 async function serve(answer) {
   const server = http.createServer(async (request, response) => {
@@ -26,7 +26,7 @@ export async function fakeVault({ key = privateKey } = {}) {
     if (pathname === "/token") return request.headers["x-identity-header"] === "h" ? [200, { access_token: "t", expires_on: "9999999999" }] : [401, {}];
     if (request.headers.authorization !== "Bearer t") return [401, {}];
     const kid = `${url}/keys/enable-banking/v1`;
-    if (request.method === "GET" && pathname === "/keys/enable-banking") return [200, { key: { kid, kty: "RSA" } }];
+    if (request.method === "GET" && pathname === "/keys/enable-banking") return [200, { key: { ...publicKey.export({ format: "jwk" }), kid, key_ops: ["sign"] } }];
     if (request.method === "POST" && pathname === "/keys/enable-banking/v1/sign" && sent.alg === "RS256") {
       // As the real one: it gets the digest, and puts the name of the algorithm in front itself.
       const prefix = Buffer.from("3031300d060960864801650304020105000420", "hex");
@@ -88,6 +88,7 @@ export async function fakeBank({ key = publicKey } = {}) {
     if (what === "POST /sessions") return sent.code === "good" ? [200, session()] : [422, { error: "WRONG_AUTHORIZATION_CODE" }];
     const id = /^GET \/accounts\/(\w+)\/balances$/.exec(what)?.[1];
     if (id && BALANCES[id]) return [200, { balances: BALANCES[id] }];
+    if (what === "DELETE /sessions/s1") return [200, { message: "OK" }];
     if (what === "GET /sessions/s1") return [200, { status: "AUTHORIZED", accounts: ["u1", "u2"] }];
     return [404, { error: "NOT_FOUND" }];
   });
