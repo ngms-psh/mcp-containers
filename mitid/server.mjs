@@ -1,9 +1,10 @@
-// The login over HTTP. Entra ID stands in front of the container, so everyone who gets this far may
-// use it. It holds one login at a time, and the code is only kept until it is typed in.
+// The login over HTTP. `may` decides who can use what, see access.mjs. It holds one login at a
+// time, and the code is only kept until it is typed in.
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { pathToFileURL } from "node:url";
 
+import { entra } from "./access.mjs";
 import { CODE_TRIES, logIn } from "./login.mjs";
 import { SERVICES } from "./services.mjs";
 
@@ -37,7 +38,7 @@ export function keyVault(vault, env = process.env) {
 }
 
 /** `run` is logIn with everything but the service, the credentials and the code. */
-export function createServer({ run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS }) {
+export function createServer({ may, run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS }) {
   let now = null; // the login that runs, or the last one
 
   function begin(name) {
@@ -127,9 +128,12 @@ export function createServer({ run, credentials, check, log = console.log, codeM
   }
 
   return http.createServer(async (request, response) => {
-    if (check && request.method === "POST" && request.url === "/check") {
-      return test(request, response).catch(() => response.writeHead(502).end());
+    const checks = check && request.method === "POST" && request.url === "/check";
+    if (request.url !== "/health") {
+      const allowed = await may(request, checks ? "check" : "login").catch(() => 503);
+      if (allowed !== 200) return response.writeHead(allowed).end();
     }
+    if (checks) return test(request, response).catch(() => response.writeHead(502).end());
     let status, data;
     try {
       [status, data] = await answer(request);
@@ -154,6 +158,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { chromium } = await import("playwright-core");
   const tunnel = process.env.TUNNEL || "http://127.0.0.1:3128";
   createServer({
+    may: entra({ tenant: process.env.TENANT_ID, audience: process.env.CLIENT_ID, callers: JSON.parse(process.env.CALLERS || "{}") }),
     run: (options) => logIn({ chromium, tunnel, ...options }),
     credentials: keyVault(process.env.VAULT_URL),
     check: process.env.CHECK || "http://127.0.0.1:8081/check",
