@@ -16,6 +16,7 @@ It is a userspace program and needs no special rights.
 | Variable | |
 | --- | --- |
 | `WIREGUARD_CONFIG` | The client's WireGuard file. It is a key, so give it as a secret and only to this container. `DNS` and `AllowedIPs` are ignored |
+| `CHECK_VAULT_URL` | Turns the image into the server that [tests a file](#does-the-file-work). The other two are then not used |
 | `LISTEN` | Where the proxy listens. `127.0.0.1:3128` if not set, so only containers in the same app reach it |
 
 ## Is it us or the site?
@@ -39,7 +40,7 @@ With `CHECK_VAULT_URL` set, the same image is instead a small server on port 808
 | `no_file`, `bad_file` | There is no file, or it is not a WireGuard file |
 | `no_address` | The name of the home network in the file was not found |
 | `no_answer` | The WireGuard server did not answer. It is off, or it does not know the key |
-| `no_internet` | The WireGuard server answers but lets nothing out |
+| `no_internet` | The WireGuard server answers, but Quad9 is not reached through it. Most likely a firewall lets nothing out |
 | `no_page` | The internet is reached, but the site did not answer |
 
 ## Tests

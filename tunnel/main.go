@@ -34,7 +34,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if vault := os.Getenv("CHECK_VAULT_URL"); vault != "" {
-		return serve(ctx, ":8080", &checker{read: keyVault(vault, "wireguard"), page: addressPage})
+		return serve(ctx, ":8080", newChecker(keyVault(vault, "wireguard"), addressPage))
 	}
 	config, err := ParseConfig(os.Getenv("WIREGUARD_CONFIG"))
 	if err != nil {

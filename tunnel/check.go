@@ -12,14 +12,16 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
 // addressPage answers with the address it was asked from.
 const addressPage = "https://api.ipify.org"
 
-const checkTimeout = 45 * time.Second
+const (
+	checkTimeout = 45 * time.Second // also when another check has to finish first
+	pageTimeout  = 10 * time.Second
+)
 
 // result is what a check found. It never holds an address or anything from the file.
 type result struct {
@@ -64,7 +66,7 @@ func checkFile(ctx context.Context, file, page string, own ...netip.Addr) result
 }
 
 func (t *Tunnel) seenFrom(ctx context.Context, page string) (netip.Addr, error) {
-	client := &http.Client{Transport: &http.Transport{DialContext: t.dial, DisableKeepAlives: true}}
+	client := &http.Client{Transport: &http.Transport{DialContext: t.dial, DisableKeepAlives: true}, Timeout: pageTimeout}
 	body, err := fetch(ctx, client, page, nil)
 	if err != nil {
 		return netip.Addr{}, err
@@ -85,7 +87,11 @@ type checker struct {
 	read func(context.Context) (string, error)
 	page string
 	own  []netip.Addr
-	one  sync.Mutex // two at once with the same file interrupt each other
+	busy chan struct{} // room for one, because two at once with the same file interrupt each other
+}
+
+func newChecker(read func(context.Context) (string, error), page string, own ...netip.Addr) *checker {
+	return &checker{read: read, page: page, own: own, busy: make(chan struct{}, 1)}
 }
 
 func (c *checker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -93,13 +99,18 @@ func (c *checker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c.one.Lock()
-	defer c.one.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
 	defer cancel()
 	sent, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	select {
+	case c.busy <- struct{}{}:
+		defer func() { <-c.busy }()
+	case <-ctx.Done():
+		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	file := string(sent)
@@ -113,6 +124,10 @@ func (c *checker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	found := result{Reason: "no_file"}
 	if file != "" {
 		found = checkFile(ctx, file, c.page, c.own...)
+	}
+	if ctx.Err() != nil { // the time ran out, so the reason can be wrong
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
 	}
 	fmt.Printf("check works=%t reason=%s same_address=%t\n", found.Works, found.Reason, found.SameAddress)
 	w.Header().Set("Content-Type", "application/json")

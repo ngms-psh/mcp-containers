@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 )
 
@@ -71,7 +72,8 @@ func ParseConfig(file string) (*Config, error) {
 	if !c.address.IsValid() {
 		return nil, errors.New("interface.address has no IPv4 address")
 	}
-	if _, _, err := net.SplitHostPort(c.endpoint); err != nil {
+	host, port, err := net.SplitHostPort(c.endpoint)
+	if number, wrong := strconv.ParseUint(port, 10, 16); err != nil || wrong != nil || number == 0 || host == "" {
 		return nil, errors.New("peer.endpoint is missing or not host:port")
 	}
 	return c, nil

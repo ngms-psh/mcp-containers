@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func checked(t *testing.T, file string) result {
@@ -41,6 +44,7 @@ func TestTheCheckTellsWhatIsWrong(t *testing.T) {
 		"firewall":      {silent.config, result{Reason: "no_internet"}},
 		"stopped":       {stopped.config, result{Reason: "no_answer"}},
 		"wrong key":     {strings.Replace(home.config, "PublicKey = ", "PublicKey = AAAA", 1), result{Reason: "bad_file"}},
+		"bad port":      {regexp.MustCompile(`127.0.0.1:\d+`).ReplaceAllString(home.config, "127.0.0.1:99999"), result{Reason: "bad_file"}},
 		"unknown name":  {strings.Replace(home.config, "127.0.0.1:", "findes-ikke.invalid:", 1), result{Reason: "no_address"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -76,7 +80,7 @@ func TestTheServerTestsTheNewestFileInTheKeyVault(t *testing.T) {
 	home := newHome(t, map[string][]string{"side.dk.": {site}})
 	home.page.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, ownHome) }))
 	secret := ""
-	c := &checker{read: keyVault(azure(t, &secret), "wireguard"), page: "http://side.dk/", own: []netip.Addr{netip.MustParseAddr(ownHome)}}
+	c := newChecker(keyVault(azure(t, &secret), "wireguard"), "http://side.dk/", netip.MustParseAddr(ownHome))
 	ask := func(method, path, body string) (int, string) {
 		w := httptest.NewRecorder()
 		c.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
@@ -105,4 +109,23 @@ func TestTheServerTestsTheNewestFileInTheKeyVault(t *testing.T) {
 	if code, _ := ask("GET", "/check", ""); code != 404 {
 		t.Errorf("GET: %d", code)
 	}
+}
+
+func TestAStalledCallerHoldsNobodyUp(t *testing.T) {
+	c := newChecker(func(context.Context) (string, error) { return "", nil }, "")
+	server := httptest.NewServer(c)
+	defer server.Close()
+	stalled, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.Close()
+	fmt.Fprint(stalled, "POST /check HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc")
+	time.Sleep(100 * time.Millisecond)
+	client := &http.Client{Timeout: 5 * time.Second}
+	answer, err := client.Post(server.URL+"/check", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Body.Close()
 }
