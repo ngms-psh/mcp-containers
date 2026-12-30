@@ -41,7 +41,7 @@ Each call is a `POST` to port 8080 with JSON. `/health` needs no token.
 | `/list_banks` | `{"country": "DK"}`, and `"search": "nord"` for a part of the name |
 | `/consent_status` | Each bank with its status, days left and accounts, but no balances. `checked` is false when Enable Banking did not answer, and the status is the last one we know |
 | `/disconnect` | Ends the consent at Enable Banking and forgets the accounts, but not the app. If it could not be ended, it is kept. `{"force": true}` forgets it anyway |
-| `/start_consent` | `{"bank": "Nordea", "country": "DK"}`, and `"customer_type": "business"` for a company. Gives the `url` where the person logs in |
+| `/start_consent` | `{"bank": "Nordea", "country": "DK"}`, and `"customer_type": "business"` for a company. Gives the `url` where the person logs in, and the `redirect_url` where it ends |
 | `/finish_consent` | `{"state": "...", "code": "..."}`, which the bank sent back with the person. It works once, for the last login that was started, within an hour. An older consent at the same bank is ended |
 
 When it goes wrong, the answer is `{"error": "..."}`, sometimes with `bank`. `401`, `403` and an unknown call have no body:

@@ -184,6 +184,16 @@ test("the login at the bank can be finished once, and only the last one that was
   assert.deepEqual(await call("start_consent", { bank: "Another", country: "DK" }), { status: 404, data: { error: "unknown_bank" } });
 });
 
+test("whoever starts a login gets told where it ends, and the accounts keep their names after it", async () => {
+  const { call, bank, logIn } = await start();
+  await call("set_account_label", { account: "u1", label: "Løn" });
+  bank.replies["POST /sessions"] = [200, session("s2", ["u8", "u9"])];
+  assert.equal((await call("start_consent", { bank: "Testbanken", country: "DK" })).data.redirect_url, "https://web.example/callback");
+  assert.equal((await logIn()).status, 200);
+  const { accounts } = (await call("list_accounts")).data;
+  assert.deepEqual(accounts.map((one) => [one.uid, one.label]), [["u8", "Løn"], ["u9", null]]);
+});
+
 test("a login that was started more than an hour ago can't be finished", async () => {
   const { call, vault, again } = await start({ connected: false });
   vault.saved = JSON.stringify({ app_id: APP, sessions: {}, accounts: {}, pending: { state: "old", bank: { name: "x", country: "DK" }, started: new Date(Date.now() - 3_700_000).toISOString() } });
