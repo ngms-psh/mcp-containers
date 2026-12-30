@@ -15,6 +15,8 @@ RUN mkdir /out/licenses && cp "$(go env GOROOT)/LICENSE" /out/licenses/go && \
 
 FROM scratch
 COPY --from=build /out/licenses /licenses
+# To check the certificates of the site and the key vault when a file is tested.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out/tunnel /tunnel
 USER 65532:65532
 ENTRYPOINT ["/tunnel"]

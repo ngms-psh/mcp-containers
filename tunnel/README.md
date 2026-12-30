@@ -24,6 +24,24 @@ A browser shows the same error for a site that is down and a home network that i
 
 A refused address gives `403`, and one that does not answer gives `502`.
 
+## Does the file work?
+
+With `CHECK_VAULT_URL` set, the same image is instead a small server on port 8080 that tests a file. It has no login of its own, so put one in front.
+
+`POST /check` reads the secret `wireguard` from that Azure Key Vault with the container app's managed identity, opens the tunnel, asks a site which address it sees and closes it again. A file in the body is tested instead of the one in the key vault. Someone else using the same file at that moment is interrupted.
+
+```json
+{"works": false, "reason": "no_answer", "same_address": false}
+```
+
+| `reason` | |
+| --- | --- |
+| `no_file`, `bad_file` | There is no file, or it is not a WireGuard file |
+| `no_address` | The name of the home network in the file was not found |
+| `no_answer` | The WireGuard server did not answer. It is off, or it does not know the key |
+| `no_internet` | The WireGuard server answers but lets nothing out |
+| `no_page` | The internet is reached, but the site did not answer |
+
 ## Tests
 
 `go test .` starts a made-up home network in the same process. The test of both images together needs Docker:
