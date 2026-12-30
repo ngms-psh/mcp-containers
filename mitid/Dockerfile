@@ -4,9 +4,9 @@ ARG BROWSER=browser
 FROM ${BROWSER} AS browser
 FROM browser
 WORKDIR /app/mitid
-COPY --from=browser /app/front/access.mjs ./
+COPY --from=browser /app/front/access.mjs /app/front/gate.mjs /app/front/site.mjs ./
 COPY --from=browser /app/front/node_modules ./node_modules
-COPY gate.mjs login.mjs server.mjs services.mjs ./
+COPY login.mjs server.mjs services.mjs ./
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "node", "server.mjs"]
 CMD []

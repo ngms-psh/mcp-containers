@@ -1,0 +1,228 @@
+// The whole way: a login here, over to the browser that holds it, and what the server can do with it there.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import http from "node:http";
+import { afterEach, beforeEach, test } from "node:test";
+
+import { chromium } from "playwright-core";
+
+import { createFront } from "../front/front.mjs";
+import { createLogins } from "../front/logins.mjs";
+import { CODE, fakeSite, PASSWORD, SID, STOP, USER } from "./fake.mjs";
+import { logIn } from "./login.mjs";
+import { browserApp, createServer } from "./server.mjs";
+import { SERVICES } from "./services.mjs";
+
+const BANK = {
+  allowed: ["bank.example", "bank.mitid.example"],
+  starts: ["consent.bank.example"],
+  mitid: "bank.mitid.example",
+  named: /log på hos example bank/i,
+  home: "consent.bank.example",
+};
+const UNKNOWN = "0f0e0d0c-1111-4222-8333-444455556666";
+let site, open, log;
+beforeEach(async () => {
+  [open, log] = [[], []];
+  site = await fakeSite();
+});
+afterEach(async () => {
+  for (const server of open) await server.stop?.(), server.close(), server.closeAllConnections();
+  site.close();
+});
+
+async function listen(server) {
+  open.unshift(server);
+  await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+/** Both apps. `roles` is what each token may do in the browser's app. */
+async function start({ roles = { mitid: ["hand_over"], server: ["browse"] }, holds = {}, reach = true } = {}) {
+  const context = { ignoreHTTPSErrors: true };
+  const logins = await listen(createLogins({ chromium, tunnel: site.tunnel, log: (line) => log.push(line), waitMs: 1_500, context: { ...context, extraHTTPHeaders: { "x-moved": "1" } }, ...holds }));
+  const may = async (request, what) => (roles[request.headers.authorization?.slice(7)]?.includes(what) ? 200 : 403);
+  const front = await listen(createFront({ may, logins, mcp: "http://127.0.0.1:1/mcp", tunnel: site.tunnel, check: "http://127.0.0.1:1/" }));
+  const entra = await listen(http.createServer((_, response) => response.end('{"access_token":"mitid"}')));
+  const env = { IDENTITY_ENDPOINT: entra, IDENTITY_HEADER: "h" };
+  const mitid = await listen(createServer({
+    may: async () => 200,
+    run: (options) => logIn({ chromium, tunnel: site.tunnel, waitMs: 4_000, context, ...options }),
+    credentials: async () => ({ user: USER, password: PASSWORD }),
+    browser: browserApp(reach ? front : "http://127.0.0.1:1", "api://browser", env, { readyMs: 1_000 }),
+    services: { ...SERVICES, bank: BANK },
+    log: (line) => log.push(line),
+  })); // prettier-ignore
+  const json = async (url, method = "GET", data, headers = {}) => {
+    const answer = await fetch(url, { method, body: data && JSON.stringify(data), headers });
+    const text = await answer.text();
+    return { status: answer.status, ...(text.startsWith("{") && JSON.parse(text)) };
+  };
+  const server = { authorization: "Bearer server" };
+  async function login(asked) {
+    let now = await json(`${mitid}/login`, "POST", asked);
+    for (const { id } = now; now.state !== "done"; now = await json(`${mitid}/login/${id}`)) {
+      if (now.status >= 400) return now;
+      if (now.state === "code") await json(`${mitid}/login/${id}/code`, "POST", { code: CODE });
+      await new Promise((again) => setTimeout(again, 50));
+    }
+    return now;
+  }
+  /** One MCP session with the open login, as the server has it. */
+  async function mcp(id) {
+    const headers = { ...server, "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+    const send = (body) => fetch(`${front}/login/${id}/mcp`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...body }) });
+    const hello = await send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
+    await hello.text();
+    if (!hello.ok) return hello.status;
+    headers["mcp-session-id"] = hello.headers.get("mcp-session-id");
+    await (await send({ method: "notifications/initialized" })).text();
+    return async (name, given = {}) => (await send({ id: 2, method: "tools/call", params: { name, arguments: given } })).text();
+  }
+  const held = (id, method = "GET", headers = server) => json(`${front}/login/${id}`, method, undefined, headers);
+  return { login, mcp, held, front, json, mitid };
+}
+
+function nothingLeaked(...said) {
+  for (const secret of [USER, PASSWORD, CODE, SID, "medicin", "hemmelig-kode"]) assert.ok(!(log.join() + JSON.stringify(said)).includes(secret), secret);
+}
+
+test("the login goes on in the other browser, with everything it had", async () => {
+  const { login, mcp, held } = await start();
+  const done = await login({ service: "sundhed", keep: true });
+  assert.deepEqual([done.ok, done.reason, done.logged_off], [true, null, null]);
+  assert.equal(site.session, true);
+  nothingLeaked(done);
+  assert.ok(!log.join().includes(done.held));
+
+  const use = await mcp(done.held);
+  assert.match(await use("browser_snapshot"), /had local session indexed/);
+  const link = /link \\"Medicinkort\\" \[ref=(\w+)\]/.exec(await use("browser_snapshot"))[1];
+  assert.match(await use("browser_click", { target: link }), /Medicinkort/);
+  // Another session goes on from the same page.
+  assert.match(await (await mcp(done.held))("browser_snapshot"), /heading \\"Medicinkort/);
+  assert.match(await use("browser_close"), /Not allowed/);
+
+  const files = () => ["/dev/shm", "."].flatMap((dir) => readdirSync(dir, { recursive: true }).map(String)).filter((name) => /login-|playwright-mcp/.test(name));
+  assert.ok(files().every((name) => name.startsWith("login-")) && files().length);
+  assert.deepEqual(await held(done.held, "DELETE"), { status: 200, logged_off: true });
+  assert.deepEqual(files(), []);
+  assert.equal(site.session, false);
+  assert.equal((await held(done.held)).status, 404);
+  assert.equal(await mcp(done.held), 404);
+  nothingLeaked();
+});
+
+test("the open login only reaches the site's own addresses", async () => {
+  const { login, mcp } = await start();
+  const use = await mcp((await login({ service: "sundhed", keep: true })).held);
+  for (const url of ["https://www.example.com/", "https://sundhed.dk.example/"]) assert.match(await use("browser_navigate", { url }), /ERR_TUNNEL_CONNECTION_FAILED/);
+  assert.ok(!site.asked.some((address) => address.includes("example")));
+});
+
+test("the site does not accept the login in another browser", async () => {
+  site.moves = false;
+  const { login } = await start();
+  const done = await login({ service: "sundhed", keep: true });
+  assert.deepEqual([done.ok, done.reason, done.logged_off, done.held], [false, "not_handed_over", true, null]);
+  assert.equal(site.session, false);
+});
+
+test("the other app does not answer, or does not let it in", async () => {
+  for (const options of [{ reach: false }, { roles: { mitid: ["browse"] } }]) {
+    const { login } = await start(options);
+    const done = await login({ service: "sundhed", keep: true });
+    assert.deepEqual([done.ok, done.reason, done.logged_off], [false, "not_handed_over", true]);
+  }
+});
+
+test("a login that is stopped while it is handed over, or right after, does not stay open", async () => {
+  const { login, held, json, mitid } = await start();
+  const done = await login({ service: "sundhed", keep: true });
+  await json(`${mitid}/login/${done.id}`, "DELETE");
+  assert.equal((await held(done.held)).status, 404);
+  assert.equal(site.session, false);
+
+  let now = await json(`${mitid}/login`, "POST", { service: "sundhed", keep: true });
+  const path = `${mitid}/login/${now.id}`;
+  while (now.state !== "code") now = await json(path);
+  // The other browser waits for this page, so it is stopped in the middle.
+  let moved;
+  const there = new Promise((resolve) => (moved = resolve));
+  site.onMoved = () => moved();
+  await json(`${path}/code`, "POST", { code: CODE });
+  await there;
+  await json(path, "DELETE");
+  while (now.state !== "done") now = await json(path);
+  assert.deepEqual([now.ok, now.reason, now.held], [false, "cancelled", null]);
+  assert.match(log.join(), /"login":"closed","why":"another"/);
+});
+
+test("a login that nobody uses is logged off, and one that is used is not", async () => {
+  const { login, mcp } = await start({ holds: { idleMs: 1_500 } });
+  const use = await mcp((await login({ service: "sundhed", keep: true })).held);
+  for (let i = 0; i < 6; i++) {
+    await use("browser_snapshot");
+    await new Promise((later) => setTimeout(later, 500));
+  }
+  assert.equal(site.session, true);
+  await new Promise((later) => setTimeout(later, 5_000));
+  assert.equal(site.session, false);
+  assert.match(log.at(-1), /"why":"idle","logged_off":true/);
+});
+
+test("a login is not kept for ever, and a new one takes its place", async () => {
+  const { login, held } = await start({ holds: { mostMs: 6_000 } });
+  const one = await login({ service: "sundhed", keep: true });
+  const two = await login({ service: "sundhed", keep: true });
+  assert.equal((await held(one.held)).status, 404);
+  assert.equal((await held(two.held)).status, 200);
+  assert.match(log.join(), /"why":"another"/);
+  await new Promise((later) => setTimeout(later, 9_000));
+  assert.equal((await held(two.held)).status, 404);
+  assert.match(log.at(-1), /"why":"too_long"/);
+});
+
+test("each app may only do its own part", async () => {
+  const { front, json, held } = await start();
+  const as = (name) => ({ authorization: `Bearer ${name}` });
+  assert.equal((await json(`${front}/login`, "DELETE", undefined, as("mitid"))).status, 200);
+  assert.equal((await json(`${front}/login`, "DELETE", undefined, as("server"))).status, 403);
+  assert.equal((await json(`${front}/login`, "POST", {}, as("server"))).status, 403);
+  for (const method of ["GET", "DELETE"]) assert.equal((await held(UNKNOWN, method, as("mitid"))).status, 403);
+  assert.equal((await json(`${front}/login/${UNKNOWN}/mcp`, "POST", {}, as("mitid"))).status, 403);
+  for (const path of ["/login/x", `/login/${UNKNOWN}/x`, `/login/${UNKNOWN}/mcp/x`, `/login/${UNKNOWN}?x`]) assert.equal((await json(front + path)).status, 404);
+  site.up = false;
+  assert.equal((await json(`${front}/login`, "DELETE", undefined, as("mitid"))).status, 503);
+});
+
+test("something that is not a login is refused", async () => {
+  const { front, json } = await start();
+  const good = { allowed: ["sundhed.dk"], address: "https://www.sundhed.dk/", state: { cookies: [], origins: [] }, session: {} };
+  for (const wrong of [{ allowed: [] }, { allowed: ["dk"] }, { allowed: "sundhed.dk" }, { address: "https://www.example.com/" }, { address: "http://www.sundhed.dk/" },
+    { state: "/etc/passwd" }, { session: null }, { check: { path: "https://example.com/", field: "x" } }, { logOff: "Log af" }, { stop: "https://www.sundhed.dk/x" }]) {
+    assert.equal((await json(`${front}/login`, "POST", { ...good, ...wrong }, { authorization: "Bearer mitid" })).status, 400, JSON.stringify(wrong));
+  } // prettier-ignore
+});
+
+test("another site: its own first address, no button before MitID, and a stop at the end", async () => {
+  site.service = "Example Bank";
+  const { login, mcp, held } = await start();
+  const asked = { service: "bank", keep: true, start: "https://consent.bank.example/start?session=1", stop: STOP };
+  const done = await login(asked);
+  assert.deepEqual([done.ok, done.logged_off], [true, null]);
+  assert.deepEqual(await held(done.held), { status: 200, stopped: null });
+  const use = await mcp(done.held);
+  const link = /link \\"Godkend\\" \[ref=(\w+)\]/.exec(await use("browser_snapshot"))[1];
+  await use("browser_click", { target: link });
+  await new Promise((later) => setTimeout(later, 500));
+  assert.equal((await held(done.held)).stopped, `${STOP}?code=hemmelig-kode&state=s1`);
+  assert.ok(!site.asked.some((address) => address.startsWith("app.example")));
+  assert.deepEqual(await held(done.held, "DELETE"), { status: 200, logged_off: null });
+  nothingLeaked();
+
+  for (const wrong of [{ start: "https://www.example.com/" }, { start: "http://consent.bank.example/" }, { start: "https://bank.mitid.example/" }, { stop: "https://consent.bank.example/" }, { stop: "app" }, { keep: "yes" }, { keep: false }]) {
+    assert.equal((await login({ ...asked, ...wrong })).status, 400, JSON.stringify(wrong));
+  }
+  assert.equal((await login({ service: "sundhed", start: "https://www.sundhed.dk/" })).status, 400);
+});

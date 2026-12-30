@@ -4,6 +4,7 @@
 // tries to get around MitID. What the page says and what the browser reports as errors can hold
 // what was typed, so neither leaves this file: only a reason, a step and MitID's own words do.
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
+import { loggedIn, logOff, until } from "./site.mjs";
 
 export const CODE_TRIES = 2; // three wrong codes in a row lock the code display for a while
 
@@ -22,6 +23,7 @@ export const REASONS = {
   locked: "MitID says that something is blocked",
   changed: "the page is not one we know",
   cancelled: "someone stopped it",
+  not_handed_over: "the browser that should have the login did not get it, or the site did not accept it there",
   failed: "an error in this program",
 };
 
@@ -45,8 +47,10 @@ class Stop extends Error {
 /**
  * `askForCode(attempt, last)` gives six digits, or nothing when nobody typed them. It is first
  * called when MitID is ready for the code. `last` is why the one before was refused.
+ * `handOver(login)` gets the open login and gives its ID in the other browser, or null. Without it
+ * the login is logged off again.
  */
-export async function logIn({ chromium, service, credentials, askForCode, tries = CODE_TRIES, tunnel, signal, ...options }) {
+export async function logIn({ chromium, service, credentials, askForCode, handOver, tries = CODE_TRIES, tunnel, signal, ...options }) {
   const { waitMs = 30_000, stuckMs = 5_000, launch = {}, context = {} } = options;
   const began = Date.now();
   const report = { step: "network", words: [], times: {} };
@@ -69,7 +73,7 @@ export async function logIn({ chromium, service, credentials, askForCode, tries 
       await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context })
     ).newPage();
     page.setDefaultTimeout(5_000);
-    await steps({ page, service, credentials, askForCode, tries, signal, waitMs, stuckMs, report, time });
+    await steps({ page, service, credentials, askForCode, handOver, tries, signal, waitMs, stuckMs, report, time });
     return { ok: true, ...report };
   } catch (error) {
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : "failed";
@@ -81,7 +85,7 @@ export async function logIn({ chromium, service, credentials, askForCode, tries 
   }
 }
 
-async function steps({ page, service, credentials, askForCode, tries, signal, waitMs, stuckMs, report, time }) {
+async function steps({ page, service, credentials, askForCode, handOver, tries, signal, waitMs, stuckMs, report, time }) {
   const onMitid = () => {
     const url = new URL(page.url());
     return url.protocol === "https:" && url.hostname === service.mitid;
@@ -91,12 +95,18 @@ async function steps({ page, service, credentials, askForCode, tries, signal, wa
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) going = request.url();
   });
   const refused = () => page.url().startsWith("chrome-error:") && !within(new URL(going).hostname, service.allowed);
+  /** For what MitID itself does. */
+  const wanted = async (look, ms) => {
+    const found = await until(look, ms, signal);
+    if (signal?.aborted) throw new Stop("cancelled");
+    return found;
+  };
   const text = () => page.locator("body").innerText({ timeout: 1_000 }).catch(() => ""); // prettier-ignore
 
   /** Waits for the first of `looks` to find something. They only see MitID's own page. */
   async function wait(looks, elsewhere = () => null) {
     let found, stuck;
-    await until(async () => {
+    await wanted(async () => {
       if (!onMitid()) return (found = await elsewhere()) || refused();
       const said = await text();
       report.words = WORDS.filter((word) => said.toLowerCase().includes(word));
@@ -105,7 +115,7 @@ async function steps({ page, service, credentials, askForCode, tries, signal, wa
       const now = QR.test(said) ? "qr" : LOCKED.test(said) ? "locked" : null;
       if (now !== stuck?.reason) stuck = now && { reason: now, since: Date.now() };
       return stuck && Date.now() - stuck.since > stuckMs;
-    }, waitMs, signal); // prettier-ignore
+    }, waitMs); // prettier-ignore
     if (found) return found;
     if (refused()) throw new Stop("wrong_address");
     if (onMitid() && !service.named.test(await text())) throw new Stop("wrong_service");
@@ -169,12 +179,11 @@ async function steps({ page, service, credentials, askForCode, tries, signal, wa
     throw new Stop(within(new URL(going).hostname, service.allowed) ? "no_page" : "wrong_address");
   });
   report.step = "user";
-  let onTheWay = false;
+  const left = [...(service.before ?? [])];
   const user = await wait([userField], async () => {
-    const button = page.locator(service.before);
-    if (onTheWay || !(await button.isVisible().catch(() => false))) return;
-    onTheWay = true;
-    await button.click().catch(() => (onTheWay = false));
+    if (!left.length || !(await page.locator(left[0]).isVisible().catch(() => false))) return;
+    const selector = left.shift();
+    await page.locator(selector).click().catch(() => left.unshift(selector));
   });
   await enter(user, credentials.user, /fortsæt/i);
 
@@ -214,19 +223,29 @@ async function steps({ page, service, credentials, askForCode, tries, signal, wa
   }
 
   report.step = "home";
-  const loggedIn = () => service.loggedIn(page).catch(() => null);
-  if (!(await until(async () => (await loggedIn()) === true, waitMs, signal))) throw new Stop("changed");
+  if (service.check && !(await wanted(async () => (await loggedIn(page, service.check)) === true, waitMs))) throw new Stop("changed");
   time("loggedIn");
+  if (handOver) {
+    report.step = "hand_over";
+    await page.waitForLoadState().catch(() => {}); // it can still be getting what it remembers
+    report.held = await everything(page, service).then(handOver).catch(() => null);
+    if (report.held) return time("handedOver");
+  }
   report.step = "off";
-  const off = ["link", "button"].map((role) => page.getByRole(role, { name: service.logOff }));
-  await off[0].or(off[1]).first().click().catch(() => {}); // prettier-ignore
-  report.loggedOff = await until(async () => (await loggedIn()) === false, 5_000, signal);
+  report.loggedOff = await logOff(page, service, 5_000, signal);
+  if (signal?.aborted) throw new Stop("cancelled");
+  if (handOver) throw new Stop("not_handed_over");
 }
 
-async function until(look, ms, signal) {
-  for (const end = Date.now() + ms; ; await new Promise((again) => setTimeout(again, 200))) {
-    if (signal?.aborted) throw new Stop("cancelled");
-    if (await look()) return true;
-    if (Date.now() > end) return false;
-  }
+/** All that makes the page logged in, for a browser that has nothing. */
+async function everything(page, { allowed, check, logOff, stop }) {
+  return {
+    allowed,
+    check,
+    logOff,
+    stop,
+    address: page.url(),
+    state: await page.context().storageState({ indexedDB: true }),
+    session: await page.evaluate(() => ({ ...sessionStorage })),
+  };
 }

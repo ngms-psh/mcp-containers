@@ -11,6 +11,8 @@ import { join } from "node:path";
 export const USER = "opdigtet-bruger";
 export const PASSWORD = "Opdigtet+kode%ord 9";
 export const CODE = "481516";
+export const SID = "hemmelig-session";
+export const STOP = "https://app.example/bank";
 const MITID = "https://nemlog-in.mitid.dk";
 
 export async function fakeSite() {
@@ -25,6 +27,7 @@ export async function fakeSite() {
     pages: {}, // instead of the usual ones
     session: false,
     logsOff: true,
+    moves: true, // the login also works in another browser
   };
   const top = () => `<!doctype html><meta charset=utf-8><h1>Log på hos ${site.service}</h1>`;
   const form = (action, label, input, button, error = "") =>
@@ -45,12 +48,34 @@ export async function fakeSite() {
       site.session = true;
       return { to: "https://www.sundhed.dk/borger/min-side/" };
     },
-    "www.sundhed.dk/borger/min-side/": () => "<h1>Min side</h1>Hemmelig-medicin <a href=/af>Log af</a>",
+    // The person is only logged in with the cookie. The page also shows what the browser remembers.
+    "www.sundhed.dk/borger/min-side/": (_, { cookie }) => ({
+      ...(!cookie && { cookie: `sid=${SID}; HttpOnly; Secure; Path=/` }),
+      html: `<h1>Min side</h1>Hemmelig-medicin <a href=/af>Log af</a><a href=/medicin>Medicinkort</a><p id=has></p><script>
+        const open = indexedDB.open("x");
+        open.onupgradeneeded = () => open.result.createObjectStore("s");
+        open.onsuccess = () => {
+          const had = open.result.transaction("s").objectStore("s").get("k");
+          had.onsuccess = () => {
+            has.textContent = ["had", localStorage.k, sessionStorage.k, had.result].join(" ");
+            ${cookie ? "" : 'localStorage.k = "local"; sessionStorage.k = "session"; open.result.transaction("s", "readwrite").objectStore("s").put("indexed", "k");'}
+          };
+        };</script>`,
+    }),
+    "www.sundhed.dk/medicin": (_, { cookie }) => (cookie ? "<h1>Medicinkort</h1><a href=https://www.example.com/>Andet sted</a>" : "<h1>Log ind</h1>"),
     "www.sundhed.dk/af": () => {
       if (site.logsOff) site.session = false;
       return "<h1>Du er logget af</h1>";
     },
-    "www.sundhed.dk/api/login/isloggedin": () => JSON.stringify({ IsLoggedIn: site.session }),
+    "www.sundhed.dk/api/login/isloggedin": (_, { cookie, moved }) => JSON.stringify({ IsLoggedIn: site.session && cookie && (site.moves || !moved) }),
+    // Another site with another MitID name, no button first, and no way to see whether one is logged in.
+    "consent.bank.example/start": () => ({ to: "https://bank.mitid.example/" }),
+    "bank.mitid.example/": () => user(""),
+    "bank.mitid.example/user": () => code(""),
+    "bank.mitid.example/code": () => password(""),
+    "bank.mitid.example/password": () => ({ to: "https://consent.bank.example/accounts" }),
+    "consent.bank.example/accounts": () => "<h1>Vælg konti</h1><a href=/approve>Godkend</a>",
+    "consent.bank.example/approve": () => ({ to: `${STOP}?code=hemmelig-kode&state=s1` }),
   };
 
   const dir = mkdtempSync(join(tmpdir(), "mitid-"));
@@ -65,10 +90,12 @@ export async function fakeSite() {
     const sent = {};
     for (const [name, value] of new URLSearchParams(text)) sent[name] = (sent[name] ?? "") + value;
     for (const [name, value] of Object.entries(sent)) site.typed.push([host, name, value]);
-    const made = (site.pages[host + path] ?? page[host + path])?.(sent);
+    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]) };
+    if (about.moved) site.onMoved?.();
+    const made = (site.pages[host + path] ?? page[host + path])?.(sent, about);
     if (made?.to) return response.writeHead(303, { Location: made.to }).end();
-    response.writeHead(made === undefined ? 404 : 200, { "Content-Type": "text/html; charset=utf-8" });
-    response.end(made ?? "");
+    response.writeHead(made === undefined ? 404 : 200, { "Content-Type": "text/html; charset=utf-8", ...(made?.cookie && { "Set-Cookie": made.cookie }) });
+    response.end(made?.html ?? made ?? "");
   });
   rmSync(dir, { recursive: true });
   const tunnel = http.createServer((request, response) => response.writeHead(site.up ? 200 : 503).end());

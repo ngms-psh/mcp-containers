@@ -6,6 +6,8 @@ import { pathToFileURL } from "node:url";
 import { entra } from "./access.mjs";
 
 const MOST = 65_536; // characters in a call
+const LOGIN_MOST = 5_000_000; // characters in a login that is handed over
+const LOGIN = /^\/login\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/mcp)?$/;
 const METHODS = ["initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call"];
 const PASS_ON = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-session-id"];
 const PASS_BACK = ["content-type", "mcp-session-id"];
@@ -39,16 +41,19 @@ function allowed({ method, params, result }) {
   return Object.keys(given).every((key) => Object.hasOwn(known, key)) && Object.entries(known).every(([key, test]) => test(given[key]));
 }
 
-async function read(request) {
+/** An open login ends with DELETE, so that it is logged off first. */
+const keepsOpen = ({ method, params }) => method !== "tools/call" || params.name !== "browser_close";
+
+async function read(request, most = MOST) {
   let sent = "";
-  for await (const part of request.setEncoding("utf8")) if ((sent += part).length > MOST) return null;
+  for await (const part of request.setEncoding("utf8")) if ((sent += part).length > most) return null;
   return sent;
 }
 
 const pick = (names, get) => Object.fromEntries(names.map((name) => [name, get(name)]).filter(([, value]) => value));
 
-export function createFront({ may, mcp, tunnel, check }) {
-  async function toMcp(request, response) {
+export function createFront({ may, mcp, logins, tunnel, check }) {
+  async function toMcp(request, response, to = mcp, also = () => true) {
     let body;
     if (request.method === "POST") {
       const sent = await read(request);
@@ -60,7 +65,7 @@ export function createFront({ may, mcp, tunnel, check }) {
         return response.writeHead(400).end();
       }
       if (message === null || typeof message !== "object" || Array.isArray(message)) return response.writeHead(400).end();
-      if (!allowed(message)) {
+      if (!allowed(message) || !also(message)) {
         const error = { code: METHODS.includes(message.method) ? -32602 : -32601, message: "Not allowed" };
         response.writeHead(200, { "Content-Type": "application/json" });
         return response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id ?? null, error }));
@@ -69,7 +74,7 @@ export function createFront({ may, mcp, tunnel, check }) {
     }
     const gone = new AbortController();
     response.on("close", () => gone.abort());
-    const answer = await fetch(mcp, { method: request.method, headers: pick(PASS_ON, (name) => request.headers[name]), body, signal: gone.signal });
+    const answer = await fetch(to, { method: request.method, headers: pick(PASS_ON, (name) => request.headers[name]), body, signal: gone.signal });
     response.writeHead(answer.status, pick(PASS_BACK, (name) => answer.headers.get(name)));
     response.flushHeaders();
     for await (const part of answer.body ?? []) response.write(part);
@@ -98,16 +103,36 @@ export function createFront({ may, mcp, tunnel, check }) {
     asking.on("error", () => response.headersSent || response.writeHead(503).end());
   }
 
+  /** The program that holds an open login (logins.mjs). */
+  async function toLogins(request, response, path = "/") {
+    const sent = request.method === "POST" ? await read(request, LOGIN_MOST) : undefined;
+    if (sent === null) return response.writeHead(413, { Connection: "close" }).end();
+    const answer = await fetch(logins + path, { method: request.method, body: sent, signal: AbortSignal.timeout(90_000) });
+    response.writeHead(answer.status, pick(["content-type"], (name) => answer.headers.get(name)));
+    response.end(await answer.text());
+  }
+
+  /** What to do with an open login, which is not in the list of routes because of its ID. */
+  function forLogin(method, url) {
+    const [, id, mcpToo] = LOGIN.exec(url) ?? [];
+    if (!id) return [];
+    if (mcpToo) return ["GET", "POST", "DELETE"].includes(method) ? ["browse", (request, response) => toMcp(request, response, `${logins}/${id}/mcp`, keepsOpen)] : [];
+    return ["GET", "DELETE"].includes(method) ? ["browse", (request, response) => toLogins(request, response, `/${id}`)] : [];
+  }
+
   const routes = {
     "POST /mcp": ["browse", toMcp],
     "GET /mcp": ["browse", toMcp],
     "DELETE /mcp": ["browse", toMcp],
     "GET /status": ["browse", toStatus],
+    // Only the app that logs in may hand over a login. The first one ends the old and tells whether a new can come.
+    "DELETE /login": ["hand_over", (request, response) => toLogins(request, response)],
+    "POST /login": ["hand_over", (request, response) => toLogins(request, response)],
     "POST /check": ["check", toCheck],
   };
   return http.createServer(async (request, response) => {
     if (request.url === "/health") return response.writeHead(200).end();
-    const [what, answer] = routes[`${request.method} ${request.url}`] ?? [];
+    const [what, answer] = routes[`${request.method} ${request.url}`] ?? forLogin(request.method, request.url);
     if (!answer) return response.writeHead(404).end();
     const status = await may(request, what).catch(() => 503);
     if (status !== 200) return response.writeHead(status).end();
@@ -122,10 +147,11 @@ export function createFront({ may, mcp, tunnel, check }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { TENANT_ID: tenant, CLIENT_ID: audience, CALLERS, TUNNEL, CHECK, MCP } = process.env;
+  const { TENANT_ID: tenant, CLIENT_ID: audience, CALLERS, TUNNEL, CHECK, MCP, LOGINS } = process.env;
   createFront({
     may: entra({ tenant, audience, callers: JSON.parse(CALLERS || "{}") }),
     mcp: MCP || "http://127.0.0.1:8931/mcp",
+    logins: LOGINS || "http://127.0.0.1:8932",
     tunnel: TUNNEL || "http://127.0.0.1:3128",
     check: CHECK || "http://127.0.0.1:8081/check",
   }).listen(8080, () => console.log("ready"));
