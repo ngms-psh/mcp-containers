@@ -83,7 +83,7 @@ test("a balance is used again while the app is on, and says when it was read", a
   bank.replies["GET /accounts/u1/balances"] = balanceOf("7");
   assert.deepEqual((await call("get_balances", { account: "u1" })).data, first);
   const [one, two] = (await call("list_accounts", { include_balances: true })).data.accounts;
-  assert.deepEqual([one.booked, one.fetched_at, two.booked], [4321.09, first.fetched_at, 1234.5]);
+  assert.deepEqual([one.booked, one.fetched_at, two.booked, two.booked_type], [4321.09, first.fetched_at, 1234.5, "ITAV"]);
   assert.deepEqual(bank.asked.map((asked) => asked.what), ["GET /accounts/u1/balances", "GET /accounts/u2/balances"]);
   await again();
   assert.equal((await call("get_balances", { account: "u1" })).data.booked, 7);

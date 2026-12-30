@@ -29,7 +29,7 @@ Each call is a `POST` to port 8080 with JSON. `/health` needs no token.
 | | |
 | --- | --- |
 | `/list_accounts` | `{"include_balances": true}`, and `"refresh": true` for new numbers. An account that can't be read has `balance_error` instead |
-| `/get_balances` | `{"account": "savings"}`, and `"refresh": true` for new numbers. The label, name, number or `uid`. `booked` is what is on the account, and `available` can have credit in it |
+| `/get_balances` | `{"account": "savings"}`, and `"refresh": true` for new numbers. The label, name, number or `uid`. `booked` is what is on the account when `booked_type` is `CLBD` or `ITBD`. Otherwise the bank gave no booked balance, and it can have credit in it, as `available` can |
 | `/set_account_label` | `{"account": "u1", "label": "savings"}`. The label can be used instead of the `uid`. An empty one removes it |
 | `/get_app` | The public key to make an app at Enable Banking with, the redirect URL to give it, and its `app_id` when that has been saved |
 | `/set_app` | `{"app_id": "..."}`, from Enable Banking. It can't be changed while a bank is connected |
