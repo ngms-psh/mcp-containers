@@ -79,6 +79,7 @@ test("a token that Entra ID did not sign is refused", async () => {
     `${good}.x`,
     token({}, { key: theirs.privateKey }),
     token({}, { head: { kid: "k2" } }),
+    token({}, { head: { kid: undefined } }),
     `${head}.${pack(claims({ oid: WEB, more: 1 }))}.${signature}`,
     `${none}.`,
     `${none}.${signature}`,

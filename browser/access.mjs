@@ -4,7 +4,8 @@ import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 
 const KEYS_MS = 24 * 3_600_000;
 const AGAIN_MS = 60_000; // an unknown key only asks Entra ID again this often
-const NO_KEYS = ["ERR_JOSE_GENERIC", "ERR_JWKS_INVALID", "ERR_JWKS_TIMEOUT"]; // says nothing about the token
+// The keys could not be read, which says nothing about the token. The first is any answer but 200.
+const KEY_ERRORS = ["ERR_JOSE_GENERIC", "ERR_JWKS_INVALID", "ERR_JWKS_TIMEOUT"];
 
 /**
  * `callers` maps the object ID of an identity to what it may do, such as `{"<oid>": ["login"]}`.
@@ -29,14 +30,15 @@ export function entra({ tenant, audience, callers, authority = "https://login.mi
   return async (request, what) => {
     const [, token] = /^Bearer (\S+)$/.exec(request.headers.authorization ?? "") ?? [];
     if (!token) return 401;
-    let claims;
+    let claims, head;
     try {
-      claims = (await jwtVerify(token, keys, rules)).payload;
+      ({ payload: claims, protectedHeader: head } = await jwtVerify(token, keys, rules));
     } catch (error) {
-      if (error instanceof errors.JOSEError && !NO_KEYS.includes(error.code)) return 401;
+      if (error instanceof errors.JOSEError && !KEY_ERRORS.includes(error.code)) return 401;
       throw error;
     }
-    if (claims.aud !== audience || claims.tid !== tenant) return 401; // jose also takes a list of audiences
+    // jose also takes a list of audiences, and no key ID when there is only one key.
+    if (!head.kid || claims.aud !== audience || claims.tid !== tenant) return 401;
     return Object.hasOwn(callers, claims.oid ?? "") && callers[claims.oid].includes(what) ? 200 : 403;
   };
 }
