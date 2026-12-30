@@ -135,3 +135,14 @@ func TestTheProgramStartsWithoutAFileAndTestsOne(t *testing.T) {
 		t.Errorf("the log is %q", got)
 	}
 }
+
+func TestTheSecretIsNamedWireguardUnlessAnotherNameIsGiven(t *testing.T) {
+	t.Setenv("VAULT_SECRET", "")
+	if got := secretName(); got != "wireguard" {
+		t.Fatalf("got %q", got)
+	}
+	t.Setenv("VAULT_SECRET", "wireguard-browser")
+	if got := secretName(); got != "wireguard-browser" {
+		t.Fatalf("got %q", got)
+	}
+}

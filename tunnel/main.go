@@ -31,13 +31,18 @@ func main() {
 	}
 }
 
+// secretName is the secret with the file. Several apps can then share one key vault.
+func secretName() string {
+	return cmp.Or(os.Getenv("VAULT_SECRET"), "wireguard")
+}
+
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Only the containers in the same app can reach 127.0.0.1.
 	listen := cmp.Or(os.Getenv("LISTEN"), "127.0.0.1:3128")
 	if vault := os.Getenv("VAULT_URL"); vault != "" {
-		k := newKeeper(keyVault(vault, "wireguard"), addressPage)
+		k := newKeeper(keyVault(vault, secretName()), addressPage)
 		defer k.close()
 		go k.start(ctx) // the first page does not wait for it
 		return serve(ctx, map[string]http.Handler{
