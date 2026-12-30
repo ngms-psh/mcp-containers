@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,8 +34,14 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if vault := os.Getenv("CHECK_VAULT_URL"); vault != "" {
-		return serve(ctx, ":8080", newChecker(keyVault(vault, "wireguard"), addressPage))
+	// Only the containers in the same app can reach 127.0.0.1.
+	listen := cmp.Or(os.Getenv("LISTEN"), "127.0.0.1:3128")
+	if vault := os.Getenv("VAULT_URL"); vault != "" {
+		k := newKeeper(keyVault(vault, "wireguard"), addressPage)
+		defer k.close()
+		go k.start(ctx) // the first page does not wait for it
+		return serve(ctx, map[string]http.Handler{
+			listen: k, cmp.Or(os.Getenv("CHECK_LISTEN"), "127.0.0.1:8081"): k.checks()})
 	}
 	config, err := ParseConfig(os.Getenv("WIREGUARD_CONFIG"))
 	if err != nil {
@@ -48,26 +55,24 @@ func run() error {
 	}
 	defer tunnel.Close()
 
-	// Only the containers in the same app can reach 127.0.0.1.
-	listen := os.Getenv("LISTEN")
-	if listen == "" {
-		listen = "127.0.0.1:3128"
-	}
-	return serve(ctx, listen, tunnel)
+	return serve(ctx, map[string]http.Handler{listen: tunnel})
 }
 
-func serve(ctx context.Context, listen string, handler http.Handler) error {
-	port, err := net.Listen("tcp", listen)
-	if err != nil {
-		return err
+func serve(ctx context.Context, handlers map[string]http.Handler) error {
+	failed := make(chan error, len(handlers))
+	for listen, handler := range handlers {
+		port, err := net.Listen("tcp", listen)
+		if err != nil {
+			return err
+		}
+		server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		defer server.Close()
+		go func() { failed <- server.Serve(port) }()
 	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(port) }()
 	fmt.Println("ready")
 	select {
 	case <-ctx.Done():
-		return server.Close()
+		return nil
 	case err := <-failed:
 		return errors.Join(errors.New("the server stopped"), err)
 	}

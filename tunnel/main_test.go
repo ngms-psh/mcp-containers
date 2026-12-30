@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -87,6 +88,50 @@ func TestABadFileIsRefusedWithoutRepeatingIt(t *testing.T) {
 		t.Error("started with a bad file")
 	}
 	if got := said.String(); got == "" || strings.Contains(got, "HEMMELIG") {
+		t.Errorf("the log is %q", got)
+	}
+}
+
+func TestTheProgramStartsWithoutAFileAndTestsOne(t *testing.T) {
+	home := newHome(t, map[string][]string{})
+	secret := ""
+	vault := azure(t, &secret)
+	proxy, check := fmt.Sprintf("127.0.0.1:%d", freePort(t)), fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	cmd, said := program(t, "VAULT_URL="+vault, "LISTEN="+proxy, "CHECK_LISTEN="+check,
+		"IDENTITY_ENDPOINT="+os.Getenv("IDENTITY_ENDPOINT"), "IDENTITY_HEADER="+os.Getenv("IDENTITY_HEADER"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(file string) string {
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			r, err := http.Post("http://"+check+"/check", "", strings.NewReader(file))
+			if err == nil {
+				defer r.Body.Close()
+				body, _ := io.ReadAll(r.Body)
+				return string(body)
+			}
+			if time.Now().After(end) {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := ask(""); !strings.Contains(got, `"no_file"`) {
+		t.Errorf("without a file: %s", got)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: proxy})}}
+	if status, says := get(t, client, statusPage); status != 503 || says != "down" {
+		t.Errorf("got %d %s", status, says)
+	}
+	// The site that tells the address is not in this home network.
+	if got := ask(home.config); !strings.Contains(got, `"no_page"`) {
+		t.Errorf("with a file: %s", got)
+	}
+	cmd.Process.Signal(os.Interrupt)
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the program did not stop cleanly: %v", err)
+	}
+	want := "ready\ncheck works=false reason=no_file same_address=false\ncheck works=false reason=no_page same_address=false\n"
+	if got := said.String(); got != want {
 		t.Errorf("the log is %q", got)
 	}
 }
