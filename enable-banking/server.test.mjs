@@ -73,11 +73,56 @@ test("a call to the bank says that the person is there", async () => {
   assert.deepEqual([bank.asked[0].headers["psu-ip-address"], bank.asked[0].headers["psu-user-agent"]], ["192.0.2.7", "Morbot"]);
 });
 
-test("each call asks the bank again", async () => {
+const balanceOf = (amount) => [200, { balances: [{ balance_type: "CLBD", balance_amount: { currency: "DKK", amount } }] }];
+
+test("a balance is used again while the app is on, and says when it was read", async () => {
+  const { call, bank, again } = await start();
+  const before = new Date().toISOString();
+  const first = (await call("get_balances", { account: "u1" })).data;
+  assert.ok(first.fetched_at >= before && first.fetched_at <= new Date().toISOString());
+  bank.replies["GET /accounts/u1/balances"] = balanceOf("7");
+  assert.deepEqual((await call("get_balances", { account: "u1" })).data, first);
+  const [one, two] = (await call("list_accounts", { include_balances: true })).data.accounts;
+  assert.deepEqual([one.booked, one.fetched_at, two.booked, two.booked_type], [4321.09, first.fetched_at, 1234.5, "ITAV"]);
+  assert.deepEqual(bank.asked.map((asked) => asked.what), ["GET /accounts/u1/balances", "GET /accounts/u2/balances"]);
+  await again();
+  assert.equal((await call("get_balances", { account: "u1" })).data.booked, 7);
+});
+
+test("a fresh balance can be asked for, and is the one used after that", async () => {
   const { call, bank } = await start();
   await call("get_balances", { account: "u1" });
-  bank.replies["GET /accounts/u1/balances"] = [200, { balances: [{ balance_type: "CLBD", balance_amount: { currency: "DKK", amount: "7" } }] }];
+  bank.replies["GET /accounts/u1/balances"] = balanceOf("7");
+  assert.equal((await call("get_balances", { account: "u1", refresh: true })).data.booked, 7);
+  bank.replies["GET /accounts/u1/balances"] = balanceOf("8");
   assert.equal((await call("get_balances", { account: "u1" })).data.booked, 7);
+  const { accounts } = (await call("list_accounts", { include_balances: true, refresh: true })).data;
+  assert.equal(accounts[0].booked, 8);
+});
+
+test("a consent that the bank says is over is not answered from memory", async () => {
+  const { call, bank } = await start();
+  await call("get_balances", { account: "u1" });
+  bank.replies = { "GET /sessions/s1": [200, { status: "EXPIRED" }], "GET /accounts/u1/balances": [401, { error: "EXPIRED_SESSION" }] };
+  await call("consent_status");
+  assert.equal((await call("get_balances", { account: "u1" })).data.error, "consent_lost");
+});
+
+test("no balance is kept after the consent has ended", async () => {
+  const { call, bank, logIn } = await start();
+  await call("list_accounts", { include_balances: true });
+  bank.replies = { "GET /accounts/u1/balances": [401, { error: "REVOKED_SESSION" }], "GET /sessions/s1": [404, {}] };
+  assert.equal((await call("get_balances", { account: "u1", refresh: true })).data.error, "consent_lost");
+  // The other account has the same consent, so it may not be answered from what was read before.
+  bank.replies["GET /accounts/u2/balances"] = [401, { error: "REVOKED_SESSION" }];
+  assert.equal((await call("get_balances", { account: "u2" })).data.error, "consent_lost");
+  bank.replies = {};
+  await logIn();
+  await call("get_balances", { account: "u1" });
+  await call("disconnect");
+  await logIn();
+  bank.replies["GET /accounts/u1/balances"] = balanceOf("9");
+  assert.equal((await call("get_balances", { account: "u1" })).data.booked, 9);
 });
 
 test("each way it can go wrong has its own code", async () => {
@@ -198,8 +243,8 @@ test("the log has what was asked for and how it went, and nothing private", asyn
   await call("list_accounts", { include_balances: true });
   await call("get_balances", { account: "Lønkonto" });
   bank.replies["GET /accounts/u1/balances"] = [500, "Erna Eksempel DK5000400440116243"];
-  await call("get_balances", { account: "Lønkonto" });
-  await call("list_accounts", { include_balances: true });
+  await call("get_balances", { account: "Lønkonto", refresh: true });
+  await call("list_accounts", { include_balances: true, refresh: true });
   const lines = log.map((line) => JSON.parse(line));
   assert.deepEqual(lines.map((line) => line.call), ["start_consent", "finish_consent", "list_accounts", "get_balances", "get_balances", "list_accounts", "list_accounts"]);
   assert.deepEqual([lines[4].status, lines[4].error, lines[4].cause], [502, "bank_unavailable", "500"]);
@@ -255,7 +300,7 @@ test("an answer from the bank gets through when the key vault does not", async (
   await call("get_balances", { account: "u1" });
   vault.failWrites = true;
   bank.replies = { "GET /accounts/u1/balances": [401, { error: "EXPIRED_SESSION" }], "GET /sessions/s1": [200, { status: "EXPIRED" }] };
-  assert.equal((await call("get_balances", { account: "u1" })).data.error, "consent_lost");
+  assert.equal((await call("get_balances", { account: "u1", refresh: true })).data.error, "consent_lost");
 });
 
 test("a consent that is replaced while the bank answers is not called lost", async () => {
