@@ -4,5 +4,5 @@ FROM ghcr.io/ngms-psh/mcp-containers/browser@sha256:985426559fb0fba50c13541c0947
 WORKDIR /app/mitid
 COPY gate.mjs login.mjs server.mjs services.mjs ./
 EXPOSE 8080
-ENTRYPOINT ["node", "server.mjs"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "node", "server.mjs"]
 CMD []

@@ -79,7 +79,7 @@ test("only six digits, only when they are asked for", async () => {
 
 test("no other services, addresses or logins", async () => {
   const { call, runs } = await start();
-  for (const service of ["nordea", "https://example.com", "constructor", undefined]) {
+  for (const service of ["example", "https://example.com", "constructor", undefined]) {
     assert.equal((await call("POST", "/login", { service })).status, 400);
   }
   for (const path of ["/", "/login/x", "/health/x", "/login/x/code"]) {

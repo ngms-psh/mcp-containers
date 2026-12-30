@@ -105,7 +105,7 @@ test("an unknown user ID", async () => {
 });
 
 test("a login to another site gets nothing", async () => {
-  for (const other of ["Nordea", "sundhed.dk.example", "ikke-sundhed.dk"]) {
+  for (const other of ["Example Bank", "sundhed.dk.example", "ikke-sundhed.dk"]) {
     site.service = other;
     assert.equal((await login()).reason, "wrong_service");
   }
@@ -114,7 +114,7 @@ test("a login to another site gets nothing", async () => {
 
 test("the site is checked again before the code and the password", async () => {
   const { code, password } = site.parts;
-  const other = (page) => (sent) => page("").replace("Sundhed.dk", "Nordea");
+  const other = (page) => (sent) => page("").replace("Sundhed.dk", "Example Bank");
   site.pages[`${MITID}/code`] = other(password);
   assert.equal((await login()).reason, "wrong_service");
   site.pages[`${MITID}/user`] = other(code);
