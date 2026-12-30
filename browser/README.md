@@ -7,8 +7,57 @@
 
 The containers in an app share a network, so this is a setting in the browser and not a firewall. Run nothing else in the app that reaches the internet.
 
-**Give a model only the tools it needs, by name.** `browser_run_code_unsafe` is always on and runs code in the server itself, outside the browser, so it can go around the tunnel. The program that calls the server must never pass it on.
+Playwright MCP has no login of its own, and `browser_run_code_unsafe` is always on. It runs code in the server itself, outside the browser, so it can go around the tunnel. That is why `front.mjs` stands in front of it.
 
-The server answers on port 8931 at `/mcp`. It has no login of its own, so the app must have one in front. Behind another host name, set `PLAYWRIGHT_MCP_ALLOWED_HOSTS` to that name, or it answers 403.
+## The app
+
+Three containers in the same app. Only `front` is reached from outside:
+
+| Container | Image and command | |
+| --- | --- | --- |
+| `front` | this one, with `/app/front/front.mjs` | Checks who calls and what they ask for. Port 8080 |
+| `browser` | this one, as it is | Playwright MCP. `127.0.0.1:8931` |
+| `tunnel` | [`tunnel`](../tunnel) | The way out. `127.0.0.1:3128` |
+
+Keep it to one of each, because the pages are in its memory and a WireGuard server has one connection for each key. The image removes `IDENTITY_HEADER` before it starts, so a page that breaks out of the browser can't ask Azure for the app's identity, which can read the WireGuard file.
+
+## front
+
+| | Needs | |
+| --- | --- | --- |
+| `POST`, `GET`, `DELETE /mcp` | `browse` | Playwright MCP, but only with the tools below. Each session has its own empty browser |
+| `GET /status` | `browse` | `200` when the home network is up, and `503` when it is not. A browser shows the same error for that as for a site that is down |
+| `POST /check` | `check` | The tunnel's own [test of the file](../tunnel#does-the-file-work) |
+| `GET /health` | | `200` |
+
+| Tool | With |
+| --- | --- |
+| `browser_navigate` | `url`, only `https` and without a user or password in it. Where a page sends the browser afterwards is up to the tunnel, which only reaches public addresses |
+| `browser_snapshot` | |
+| `browser_click` | `target`, only an element from the snapshot and not a selector, and `element` |
+| `browser_wait_for` | `time`, at most 10 seconds |
+| `browser_close` | |
+
+Any other tool or argument is refused, whoever asks. The list is in `front.mjs`.
+
+| Variable | |
+| --- | --- |
+| `TENANT_ID` | The Entra ID tenant that callers come from |
+| `CLIENT_ID` | The app registration of this app. It must use version 2 tokens |
+| `CALLERS` | What each identity may do, by its object ID: `{"<object id>": ["browse", "check"]}`. Everyone else gets `403` |
+| `MCP`, `TUNNEL`, `CHECK` | Where the other two are, if not at the addresses above |
+
+`access.mjs` checks the signature, issuer, audience, tenant and time of the token. Entra ID in front of the app must check it too, so one mistake is not enough to get in. [`mitid`](../mitid) uses the same file.
+
+Nothing about the sites is logged.
+
+## Tests
+
+```bash
+docker build -t browser .
+docker run --rm -u root -v "$PWD:/tests:ro" --entrypoint sh browser -c 'cd /app/front && cp /tests/*.mjs . && node --test'
+```
+
+## License
 
 Playwright is under the Apache License 2.0. The text is in the image, at `/app/node_modules/playwright-core/LICENSE`.

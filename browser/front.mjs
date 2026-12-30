@@ -1,0 +1,130 @@
+// In front of Playwright MCP, which has no login of its own and always offers tools that run any code.
+// It decides who gets in (see access.mjs) and lets only the tools below through, whoever asks.
+import http from "node:http";
+import { pathToFileURL } from "node:url";
+
+import { entra } from "./access.mjs";
+
+const MOST = 65_536; // characters in a call
+const METHODS = ["initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call"];
+const PASS_ON = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-session-id"];
+const PASS_BACK = ["content-type", "mcp-session-id"];
+
+const optional = (test) => (value) => value === undefined || test(value);
+const element = (value) => typeof value === "string" && /^(f\d+)?e\d+$/.test(value); // from the snapshot, never a selector
+const site = (value) => {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const { protocol, username, password } = new URL(value);
+  return protocol === "https:" && !username && !password;
+};
+
+// Each tool with each argument it can be given.
+const TOOLS = {
+  browser_navigate: { url: site },
+  browser_snapshot: {},
+  browser_click: { target: element, element: optional((value) => typeof value === "string") },
+  browser_wait_for: { time: (value) => typeof value === "number" && value > 0 && value <= 10 },
+  browser_close: {},
+};
+
+function allowed({ method, params, result }) {
+  // The answer to its own ping. Without it, the session is closed after a few seconds.
+  if (method === undefined) return result !== null && typeof result === "object" && !Object.keys(result).length;
+  if (!METHODS.includes(method)) return false;
+  if (method !== "tools/call") return true;
+  const { name, arguments: given = {} } = params ?? {};
+  if (typeof name !== "string" || !Object.hasOwn(TOOLS, name)) return false;
+  if (given === null || typeof given !== "object" || Array.isArray(given)) return false;
+  const known = TOOLS[name];
+  return Object.keys(given).every((key) => Object.hasOwn(known, key)) && Object.entries(known).every(([key, test]) => test(given[key]));
+}
+
+async function read(request) {
+  let sent = "";
+  for await (const part of request.setEncoding("utf8")) if ((sent += part).length > MOST) return null;
+  return sent;
+}
+
+const pick = (names, get) => Object.fromEntries(names.map((name) => [name, get(name)]).filter(([, value]) => value));
+
+export function createFront({ may, mcp, tunnel, check }) {
+  async function toMcp(request, response) {
+    let body;
+    if (request.method === "POST") {
+      const sent = await read(request);
+      if (sent === null) return response.writeHead(413, { Connection: "close" }).end();
+      let message;
+      try {
+        message = JSON.parse(sent);
+      } catch {
+        return response.writeHead(400).end();
+      }
+      if (message === null || typeof message !== "object" || Array.isArray(message)) return response.writeHead(400).end();
+      if (!allowed(message)) {
+        const error = { code: METHODS.includes(message.method) ? -32602 : -32601, message: "Not allowed" };
+        response.writeHead(200, { "Content-Type": "application/json" });
+        return response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id ?? null, error }));
+      }
+      body = JSON.stringify(message); // written again, so it is read there as it was here
+    }
+    const gone = new AbortController();
+    response.on("close", () => gone.abort());
+    const answer = await fetch(mcp, { method: request.method, headers: pick(PASS_ON, (name) => request.headers[name]), body, signal: gone.signal });
+    response.writeHead(answer.status, pick(PASS_BACK, (name) => answer.headers.get(name)));
+    response.flushHeaders();
+    for await (const part of answer.body ?? []) response.write(part);
+    response.end();
+  }
+
+  /** The tunnel only answers inside the app. */
+  async function toCheck(request, response) {
+    const file = await read(request);
+    if (file === null) return response.writeHead(413, { Connection: "close" }).end();
+    const answer = await fetch(check, { method: "POST", body: file, signal: AbortSignal.timeout(60_000) });
+    response.writeHead(answer.status, pick(["content-type"], (name) => answer.headers.get(name)));
+    response.end(await answer.text());
+  }
+
+  /** 200 when the home network is up. The browser shows the same error for that as for a site that is down. */
+  function toStatus(_, response) {
+    const { hostname: host, port } = new URL(tunnel);
+    const asking = http.get({ host, port, path: "http://tunnel.invalid/status", timeout: 8_000 }, (answer) => {
+      answer.resume();
+      response.writeHead(answer.statusCode === 200 ? 200 : 503).end();
+    });
+    asking.on("timeout", () => asking.destroy(new Error("silent")));
+    asking.on("error", () => response.headersSent || response.writeHead(503).end());
+  }
+
+  const routes = {
+    "POST /mcp": ["browse", toMcp],
+    "GET /mcp": ["browse", toMcp],
+    "DELETE /mcp": ["browse", toMcp],
+    "GET /status": ["browse", toStatus],
+    "POST /check": ["check", toCheck],
+  };
+  return http.createServer(async (request, response) => {
+    if (request.url === "/health") return response.writeHead(200).end();
+    const [what, answer] = routes[`${request.method} ${request.url}`] ?? [];
+    if (!answer) return response.writeHead(404).end();
+    const status = await may(request, what).catch(() => 503);
+    if (status !== 200) return response.writeHead(status).end();
+    try {
+      await answer(request, response);
+    } catch {
+      // Never why, because it can hold an address.
+      if (response.headersSent) response.destroy();
+      else response.writeHead(502).end();
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { TENANT_ID: tenant, CLIENT_ID: audience, CALLERS, TUNNEL, CHECK, MCP } = process.env;
+  createFront({
+    may: entra({ tenant, audience, callers: JSON.parse(CALLERS || "{}") }),
+    mcp: MCP || "http://127.0.0.1:8931/mcp",
+    tunnel: TUNNEL || "http://127.0.0.1:3128",
+    check: CHECK || "http://127.0.0.1:8081/check",
+  }).listen(8080, () => console.log("ready"));
+}
