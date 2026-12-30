@@ -305,7 +305,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
           eb.startAuthorization({ aspsp, state: login.state, redirectUrl, validUntil, psuType: input.customer_type }),
         );
         await update((next) => (next.pending = login));
-        return { url, bank: aspsp.name, consent_valid_until: isoDate(validUntil) };
+        return { url, redirect_url: redirectUrl, bank: aspsp.name, consent_valid_until: isoDate(validUntil) };
       },
     ],
     finish_consent: [
