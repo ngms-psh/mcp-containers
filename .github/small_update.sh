@@ -11,7 +11,7 @@ title="${2:?title is missing}"
 if [[ "$branch $title" == *handle-mcp* ]]; then echo no; exit; fi
 case "$branch" in
   dependabot/go_modules/*) echo yes; exit ;;
-  dependabot/docker/* | dependabot/uv/*) ;;
+  dependabot/docker/* | dependabot/uv/* | dependabot/npm_and_yarn/*) ;;
   *) echo no; exit ;;
 esac
 if ! [[ "$title" =~ \ from\ ([^ ]+)\ to\ ([^ ]+)(\ in\ [^ ]+)?$ ]]; then echo no; exit; fi

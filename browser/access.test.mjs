@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, sign } from "node:crypto";
 import http from "node:http";
-import { after, before, beforeEach, test } from "node:test";
+import { after, before, beforeEach, mock, test } from "node:test";
 
 import { entra } from "./access.mjs";
 
@@ -12,7 +12,7 @@ const NOW = 1_800_000_000_000;
 const ours = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const theirs = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
-let server, authority, published, asked, clock, down; // prettier-ignore
+let server, authority, published, asked, down; // prettier-ignore
 before(async () => {
   server = http.createServer((request, response) => {
     asked.push(request.url);
@@ -24,7 +24,9 @@ before(async () => {
 after(() => server.close());
 beforeEach(() => {
   published = [{ ...ours.publicKey.export({ format: "jwk" }), kid: "k1" }];
-  [asked, clock, down] = [[], NOW, false];
+  [asked, down] = [[], false];
+  mock.timers.reset();
+  mock.timers.enable({ apis: ["Date"], now: NOW });
 });
 
 const pack = (data) => Buffer.from(JSON.stringify(data)).toString("base64url");
@@ -35,7 +37,7 @@ function token(more = {}, { key = ours.privateKey, head = {} } = {}) {
   const text = `${pack({ alg: "RS256", kid: "k1", ...head })}.${pack(claims(more))}`;
   return `${text}.${sign("RSA-SHA256", Buffer.from(text), key).toString("base64url")}`;
 }
-const door = (callers = { [WEB]: ["login"] }) => entra({ tenant: TENANT, audience: AUDIENCE, callers, authority, now: () => clock });
+const door = (callers = { [WEB]: ["login"] }) => entra({ tenant: TENANT, audience: AUDIENCE, callers, authority });
 const asks = (may, value, what = "login") => may({ headers: { authorization: value && `Bearer ${value}` } }, what);
 
 test("an identity may do what it is listed for, and nothing else", async () => {
@@ -77,6 +79,7 @@ test("a token that Entra ID did not sign is refused", async () => {
     `${good}.x`,
     token({}, { key: theirs.privateKey }),
     token({}, { head: { kid: "k2" } }),
+    token({}, { head: { kid: undefined } }),
     `${head}.${pack(claims({ oid: WEB, more: 1 }))}.${signature}`,
     `${none}.`,
     `${none}.${signature}`,
@@ -93,7 +96,7 @@ test("new keys are found, but unknown ones don't ask Entra ID all the time", asy
   published.push({ ...theirs.publicKey.export({ format: "jwk" }), kid: "k2" });
   assert.equal(await asks(may, next), 401);
   assert.equal(asked.length, 1);
-  clock += 61_000;
+  mock.timers.tick(61_000);
   assert.equal(await asks(may, next), 200);
   assert.equal(asked.length, 2);
 });
