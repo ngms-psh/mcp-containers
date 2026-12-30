@@ -596,3 +596,103 @@ test("a period the bank does not have is told apart from a bank that does not an
   assert.equal((await call("get_transactions", { account: "u1", from: "2010-01-01" })).data.error, "wrong_period");
   assert.equal(bank.asked.length, 1);
 });
+
+test("each month without own transfers, and what is pending apart", async () => {
+  const { call } = await start();
+  const { months, pending, transfers_excluded, complete } = (await call("monthly_summary", {})).data;
+  const all = (rows, name) => rows.reduce((sum, row) => sum + row[name], 0);
+  assert.deepEqual([all(months, "money_in"), all(months, "money_out"), all(pending, "money_out")], [8000, -1985.5, -45.5]);
+  assert.deepEqual([transfers_excluded.transactions, complete], [1, true]); // the 300 that came from the other account
+});
+
+/** Money out so many days ago, to one recipient. */
+const paid = (counterparty, ...payments) =>
+  payments.map(([back, amount]) => ({ status: "BOOK", booking_date: date(back), credit_debit_indicator: "DBIT", transaction_amount: { currency: "DKK", amount: String(amount) }, creditor: { name: counterparty } }));
+
+async function recurring(...payments) {
+  const { call, bank } = await start();
+  bank.replies["GET /accounts/u1/transactions"] = [200, { transactions: payments.flat() }];
+  const { data } = await call("list_recurring_payments");
+  return { ...data, bank, call, told: data.recurring?.map((one) => [one.recipient, one.frequency, one.latest_amount, one.previous_amount, one.change]) };
+}
+
+test("payments that come again are found, with the amount before when it is another", async () => {
+  const { told, per_month, count, complete } = await recurring(
+    paid("Husleje", [3, 5000], [33, 5000], [64, 5000], [94, 4800]),
+    paid("Elselskabet 2026-12", [10, 650], [41, 512.5], [71, 700]),
+    paid("Avisen", [20, 900], [111, 900], [201, 900]),
+    paid("Rengøring", [1, 300], [8, 300], [15, 300]),
+    paid("Forsikring", [5, 250], [35, 260], [65, 260]),
+  );
+  assert.deepEqual(told, [
+    ["Husleje", "monthly", -5000, undefined, undefined],
+    ["Rengøring", "weekly", -300, undefined, undefined],
+    ["Elselskabet 2026-12", "monthly", -650, -512.5, "costs more"],
+    ["Avisen", "quarterly", -900, undefined, undefined],
+    ["Forsikring", "monthly", -250, -260, "costs less"],
+  ]);
+  assert.deepEqual([count, per_month, complete], [5, { DKK: -7500 }, true]);
+});
+
+test("two payments to the same recipient on the same day are told apart", async () => {
+  const both = [[4, 100], [4, 900], [34, 100], [34, 900], [65, 100], [65, 900]]; // prettier-ignore
+  assert.deepEqual((await recurring(paid("Forsikring", ...both))).told.map((one) => one[2]), [-900, -100]);
+});
+
+test("shopping, too few, too uneven and what has stopped are not recurring payments", async () => {
+  const { told } = await recurring(
+    paid("Netto", [2, 80], [9, 240], [16, 133.5], [23, 60]),
+    paid("Kun to", [3, 100], [33, 100]),
+    paid("Ujævn", [3, 100], [20, 100], [70, 100]),
+    paid("Opsagt", [100, 99], [130, 99], [160, 99]),
+  );
+  assert.deepEqual(told, []);
+});
+
+test("a bank that only goes 90 days back is asked for that", async () => {
+  const { call, bank } = await start();
+  const payments = paid("Husleje", [3, 5000], [33, 5000], [64, 5000]);
+  let asked = 0;
+  bank.replies["GET /accounts/u1/transactions"] = () => (asked++ ? [200, { transactions: payments }] : [422, { error: "WRONG_TRANSACTIONS_PERIOD" }]);
+  const { data } = await call("list_recurring_payments");
+  // The other account goes all the way back.
+  assert.deepEqual([data.count, data.checked.map((one) => one.from)], [1, [date(90), date(400)]]);
+  bank.replies["GET /accounts/u1/transactions"] = bank.replies["GET /accounts/u2/transactions"] = [500, {}];
+  assert.equal((await call("list_recurring_payments", { refresh: true })).data.error, "bank_unavailable");
+});
+
+test("a recurring payment is found with one too many, one left out, or one that is also pending", async () => {
+  const pending = { ...paid("Vand", [1, 200])[0], status: "PDNG" };
+  const { told } = await recurring(
+    paid("Fitness", [2, 299], [18, 299], [32, 299], [63, 299], [93, 299], [124, 299]),
+    paid("El", [5, 700], [9, 40], [35, 650], [66, 610]),
+    paid("Avis", [3, 150], [64, 150], [94, 150], [125, 150]),
+    [...paid("Vand", [1, 200], [31, 200], [62, 200]), pending],
+  );
+  assert.deepEqual(told.map((one) => one.slice(0, 4)), [
+    ["El", "monthly", -700, -650],
+    ["Fitness", "monthly", -299, undefined],
+    ["Vand", "monthly", -200, undefined],
+    ["Avis", "monthly", -150, undefined],
+  ]);
+});
+
+test("two payments to the same recipient are told apart, also when they are close or one changes", async () => {
+  const close = await recurring(paid("Lån", [2, 310], [16, 300], [32, 310], [46, 300], [63, 310], [77, 300]));
+  assert.deepEqual(close.told.map((one) => one.slice(1, 4)), [["monthly", -310, undefined], ["monthly", -300, undefined]]); // prettier-ignore
+  const changed = await recurring(paid("Lån", [2, 1035], [2, 300], [32, 900], [32, 300], [63, 900], [63, 300]));
+  assert.deepEqual(changed.told.map((one) => one.slice(2, 4)), [[-1035, -900], [-300, undefined]]); // prettier-ignore
+});
+
+test("a weekly payment that costs more, and a recipient with the month in the name", async () => {
+  const text = (back, remittance) => ({ ...paid("", [back, 4000])[0], creditor: undefined, remittance_information: [remittance] });
+  const { told } = await recurring(
+    [text(3, "Husleje dec"), text(33, "Husleje nov"), text(64, "Husleje okt")],
+    paid("Rengøring", [1, 350], [8, 300], [15, 300], [22, 300]),
+    paid("Matas", [4, 45], [34, 612], [64, 130]),
+  );
+  assert.deepEqual(told, [
+    ["Husleje dec", "monthly", -4000, undefined, undefined],
+    ["Rengøring", "weekly", -350, -300, "costs more"],
+  ]);
+});
