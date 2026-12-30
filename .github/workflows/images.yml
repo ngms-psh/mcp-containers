@@ -39,6 +39,13 @@ jobs:
             "$uv" uv run --frozen pytest -q -p no:cacheprovider
           docker run -d --name groceries -p 8080:8080 groceries
           curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8080/health
+      - name: Test the front of the browser
+        run: |
+          docker run --rm -u root -v "$PWD/browser:/tests:ro" --entrypoint sh browser -c 'cd /app/front && cp /tests/*.mjs . && node --test'
+          docker run -d --name front -p 8082:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLERS='{"x": ["browse"]}' browser /app/front/front.mjs
+          curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8082/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8082/mcp)" = 401
+          docker run --rm -e IDENTITY_HEADER=x browser -e 'process.exit(process.env.IDENTITY_HEADER ? 1 : 0)'
       - name: Test mitid
         run: |
           docker run --rm -u root -v "$PWD/mitid:/tests:ro" --entrypoint sh mitid -c 'cp /tests/*.mjs . && node --test'
