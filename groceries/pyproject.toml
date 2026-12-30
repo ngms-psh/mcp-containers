@@ -4,7 +4,7 @@ version = "0"
 requires-python = "==3.13.*"
 dependencies = [
     "handle-mcp==1.19.0", # read its code again before every update: it handles the store's login
-    "pyjwt[crypto]>=2.10",
+    "pyjwt[crypto]>=2.15.1",
     "uvicorn>=0.30",
 ]
 
