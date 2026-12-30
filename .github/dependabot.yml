@@ -11,8 +11,13 @@ updates:
     directory: /browser # mitid uses the same packages
     schedule: { interval: weekly }
     cooldown: { default-days: 7 } # time for others to find a hacked version. Security updates don't wait
+  - package-ecosystem: npm
+    directory: /enable-banking
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    ignore: [{ dependency-name: bankmcp }] # its code is read first, see enable-banking/README.md
   - package-ecosystem: docker
-    directories: [/tunnel, /browser, /groceries] # mitid is built on browser
+    directories: [/tunnel, /browser, /groceries, /enable-banking] # mitid is built on browser
     schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: /
