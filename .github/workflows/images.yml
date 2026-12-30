@@ -37,8 +37,9 @@ jobs:
           uv="$(sed -n 's/^FROM \(ghcr.*\) AS build/\1/p' groceries/Dockerfile)"
           docker run --rm -v "$PWD/groceries:/app:ro" -w /app -e UV_PROJECT_ENVIRONMENT=/tmp/venv \
             "$uv" uv run --frozen pytest -q -p no:cacheprovider
-          docker run -d --name groceries -p 8080:8080 groceries
+          docker run -d --name groceries -p 8080:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLER=x groceries
           curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8080/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/mcp)" = 401
       - name: Test the front of the browser
         run: |
           docker run --rm -u root -v "$PWD/browser:/tests:ro" --entrypoint sh browser -c 'cd /app/front && cp /tests/*.mjs . && node --test'
