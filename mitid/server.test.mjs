@@ -164,6 +164,24 @@ test("two refused codes in a row give a pause, also from one login to the next",
   assert.equal((await login("111111", CODE)).of, 2);
 });
 
+test("a code counts as refused when the login stops before MitID has answered", async () => {
+  const run = async ({ askForCode, signal }) => {
+    await askForCode(1, null);
+    await new Promise((stop) => signal.addEventListener("abort", stop));
+    return { ok: false, reason: "cancelled", step: "code" };
+  };
+  const { call, until } = await start({ run });
+  for (const status of [202, 202, 423]) {
+    const { id, status: got } = await call("POST", "/login", { service: "sundhed" });
+    assert.equal(got, status);
+    if (got === 423) return;
+    await until(id, "code");
+    await call("POST", `/login/${id}/code`, { code: "111111" });
+    await call("DELETE", `/login/${id}`);
+    await until(id, "done");
+  }
+});
+
 test("it stops when nobody types the code, or nobody asks any more", async () => {
   const slow = await start({ codeMs: 30 });
   const { id } = await slow.call("POST", "/login", { service: "sundhed" });
