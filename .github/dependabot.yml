@@ -14,6 +14,9 @@ updates:
   - package-ecosystem: docker
     directories: [/tunnel, /browser, /groceries] # mitid is built on browser
     schedule: { interval: weekly }
+    ignore: # 3.13 gets security fixes until October 2029. A new one also needs groceries/pyproject.toml and the uv image.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
