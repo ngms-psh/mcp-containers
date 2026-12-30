@@ -20,7 +20,7 @@ Keep it to one container, because it alone writes the secret.
 | `CLIENT_ID` | The app registration of this app. It must use version 2 tokens |
 | `CALLERS` | What each identity may do, by its object ID: `{"<object id>": ["list_accounts", "get_balances"]}`. Everyone else gets `403` |
 
-The secret begins as `{"app_id": "<the app's ID at Enable Banking>"}`.
+The app creates the secret when `/set_app` is called.
 
 ## Use
 
@@ -30,8 +30,14 @@ Each call is a `POST` to port 8080 with JSON. `/health` needs no token.
 | --- | --- |
 | `/list_accounts` | `{"include_balances": true}`. An account that can't be read has `balance_error` instead |
 | `/get_balances` | `{"account": "savings"}`. The label, name, number or `uid`. `booked` is what is on the account, and `available` can have credit in it |
+| `/set_account_label` | `{"account": "u1", "label": "savings"}`. The label can be used instead of the `uid`. An empty one removes it |
+| `/get_app` | The public key to make an app at Enable Banking with, the redirect URL to give it, and its `app_id` when that has been saved |
+| `/set_app` | `{"app_id": "..."}`, from Enable Banking. It can't be changed while a bank is connected |
+| `/list_banks` | `{"country": "DK"}`, and `"search": "nord"` for a part of the name |
+| `/consent_status` | Each bank with its status, days left and accounts, but no balances. `checked` is false when Enable Banking did not answer, and the status is the last one we know |
+| `/disconnect` | Ends the consent at Enable Banking and forgets the accounts, but not the app. If it could not be ended, it is kept. `{"force": true}` forgets it anyway |
 | `/start_consent` | `{"bank": "Nordea", "country": "DK"}`, and `"customer_type": "business"` for a company. Gives the `url` where the person logs in |
-| `/finish_consent` | `{"state": "...", "code": "..."}`, which the bank sent back with the person. It works once, for the last login that was started, within an hour |
+| `/finish_consent` | `{"state": "...", "code": "..."}`, which the bank sent back with the person. It works once, for the last login that was started, within an hour. An older consent at the same bank is ended |
 
 When it goes wrong, the answer is `{"error": "..."}`, sometimes with `bank`. `401`, `403` and an unknown call have no body:
 
@@ -41,11 +47,14 @@ When it goes wrong, the answer is `{"error": "..."}`, sometimes with `bank`. `40
 | `rate_limited` | The bank has been asked too often. `retry_after_seconds` is there when the bank says it. It does not help to log in again |
 | `bank_refused`, `bank_unavailable` | Try again later. It does not help to log in again |
 | `login_failed` | The login could not be finished, and must be started again |
+| `app_refused` | Enable Banking does not know the app, or it has another key |
 | `app_inactive` | The app must be activated at Enable Banking |
 | `not_set_up`, `not_connected` | There is no app, or no bank |
 | `unknown_account`, `unknown_bank` | There is none with that name |
 | `ambiguous_account` | More than one account fits |
 | `unknown_login` | It is finished, too old or not the last one that was started |
+| `connected` | The bank must be disconnected first |
+| `label_taken` | Another account has that label |
 | `invalid_input` | The call does not look as above |
 | `key_vault_unavailable`, `failed` | Something is wrong here and not at the bank |
 

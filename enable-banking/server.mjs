@@ -5,9 +5,9 @@ import http from "node:http";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
-import { describeAccount, isoDate, simplifyBalances } from "./bankmcp/data.ts";
+import { daysLeft, describeAccount, isoDate, simplifyBalances } from "./bankmcp/data.ts";
 import { EnableBankingError, enableBanking, sessionLost } from "./bankmcp/enablebanking.ts";
-import { addSession, isLive } from "./bankmcp/store.ts";
+import { addSession, isLive, removeSession } from "./bankmcp/store.ts";
 import { VaultError, keyVault } from "./vault.mjs";
 
 const MOST = 10_000; // characters in a call
@@ -28,6 +28,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
   let reading; // the same read for everyone who asks before it is there
   let turn = Promise.resolve();
   let bank; // the client for the app in `state`
+  let disconnects = 0; // so a login that finishes after one is not saved
 
   const vault = async (work) => {
     try {
@@ -95,7 +96,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
   }
 
   /** Asks the bank, and tells the ways it can fail apart. A busy bank must never lead to a new login. */
-  async function ask(name, work, sessionId) {
+  async function ask(name, work, sessionId, ending = false) {
     const eb = await client();
     try {
       return await work(eb);
@@ -108,10 +109,11 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       if (error.applicationInactive) throw new Refused(409, "app_inactive", {}, error.summary);
       const lost = sessionId && (await sessionLost(eb, sessionId, error));
       // Not when a new consent took its place while the bank answered.
-      if (lost && (await read()).sessions[sessionId]) {
+      if (lost && (ending || (await read()).sessions[sessionId])) {
         await mark(sessionId, lost);
         throw refuse(409, "consent_lost");
       }
+      if (!name && [401, 403].includes(error.status)) throw new Refused(409, "app_refused", {}, error.summary);
       throw refuse(502, [401, 403, 410].includes(error.status) ? "bank_refused" : "bank_unavailable");
     }
   }
@@ -120,6 +122,28 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
   async function mark(sessionId, status) {
     if ([undefined, status].includes((await read()).sessions[sessionId]?.status)) return;
     await update((next) => next.sessions[sessionId] && (next.sessions[sessionId].status = status)).catch(() => {});
+  }
+
+  /** Ends one at Enable Banking. One that is over already counts as ended. */
+  async function end(id, name) {
+    try {
+      await ask(name, (eb) => eb.deleteSession(id), id, true);
+    } catch (error) {
+      if (error.answer?.error !== "consent_lost") throw error;
+    }
+  }
+
+  /** Those that a newer consent took the place of. */
+  async function endReplaced(force) {
+    for (const { id, name } of (await read()).replaced ?? []) {
+      await end(id, name).catch((error) => {
+        if (!force) throw error;
+      });
+      await update((next) => {
+        next.replaced = next.replaced?.filter((one) => one.id !== id);
+        if (!next.replaced?.length) delete next.replaced;
+      });
+    }
   }
 
   async function balances(account) {
@@ -131,6 +155,97 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
 
   const country = z.string().regex(/^[a-z]{2}$/i).transform((code) => code.toUpperCase()); // prettier-ignore
   const calls = {
+    get_app: [
+      {},
+      async () => ({ app_id: (await read()).app_id ?? null, public_key: await vault(() => store.publicKey()), redirect_url: redirectUrl }),
+    ],
+    set_app: [
+      { app_id: z.guid().transform((id) => id.toLowerCase()) },
+      ({ app_id }) =>
+        update((next) => {
+          // A consent belongs to the app it was given to.
+          if (next.app_id !== app_id && Object.keys(next.sessions).length) throw new Refused(409, "connected");
+          next.app_id = app_id;
+          return { app_id };
+        }),
+    ],
+    list_banks: [
+      { country, search: z.string().max(200).default("") },
+      async ({ country, search }) => {
+        const banks = await ask(undefined, (eb) => eb.listAspsps(country));
+        return {
+          banks: banks
+            .filter((one) => one.name.toLowerCase().includes(search.toLowerCase()))
+            .sort((a, b) => a.name.localeCompare(b.name, "da"))
+            .map((one) => ({
+              name: one.name,
+              country: one.country,
+              max_consent_days: one.maximum_consent_validity ? Math.floor(one.maximum_consent_validity / DAY) : null,
+              customer_types: one.psu_types ?? ["personal"],
+              beta: one.beta ?? false,
+            })),
+        };
+      },
+    ],
+    // For the web app, which may not see a balance. `checked` is false when only the saved status is known.
+    consent_status: [
+      {},
+      async () => {
+        const one = async (session) => {
+          const status = await ask(session.bank.name, (eb) => eb.getSession(session.id), session.id).then(
+            (found) => found.status,
+            (error) => {
+              if (error instanceof Refused) return error.answer.error === "consent_lost" ? "LOST" : undefined;
+              throw error;
+            },
+          );
+          if (status && status !== "LOST") await mark(session.id, status);
+          const { sessions, accounts } = await read();
+          return {
+            bank: `${session.bank.name} (${session.bank.country})`,
+            name: session.bank.name,
+            country: session.bank.country,
+            status: sessions[session.id]?.status ?? session.status,
+            checked: status !== undefined,
+            valid_until: isoDate(new Date(session.valid_until)),
+            days_left: daysLeft(session.valid_until),
+            accounts: Object.values(accounts).filter((a) => a.session_id === session.id).map((a) => describeAccount(a, session)),
+          };
+        };
+        return { banks: await Promise.all(Object.values((await read()).sessions).map(one)) };
+      },
+    ],
+    // Ends every consent, and a login that has begun. One that could not be ended is kept, so it can be tried again,
+    // unless `force` is set. Then it is forgotten here, and lasts at the bank until it ends by itself.
+    disconnect: [
+      { force: z.boolean().default(false) },
+      async ({ force }) => {
+        disconnects += 1;
+        await update((next) => delete next.pending);
+        await endReplaced(force);
+        for (const session of Object.values((await read()).sessions)) {
+          await end(session.id, session.bank.name).catch((error) => {
+            if (!force) throw error;
+          });
+          await update((next) => removeSession(next, session.id));
+        }
+        return { ok: true };
+      },
+    ],
+    set_account_label: [
+      { account: z.string().min(1).max(200), label: z.string().trim().max(60) }, // empty removes it
+      async ({ account, label }) => {
+        const { uid } = await find(account);
+        return update((next) => {
+          const same = (a) => a.uid !== uid && a.label?.toLowerCase() === label.toLowerCase();
+          if (label && Object.values(next.accounts).some(same)) throw new Refused(409, "label_taken");
+          if (!next.accounts[uid]) throw new Refused(404, "unknown_account");
+          if (label) next.accounts[uid].label = label;
+          else delete next.accounts[uid].label;
+          return { ok: true, uid, label: label || null };
+        });
+      },
+    ],
     list_accounts: [
       { include_balances: z.boolean().default(false) },
       async ({ include_balances }) => {
@@ -183,12 +298,28 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
           delete next.pending;
           return pending;
         });
-        const eb = await client();
+        const [eb, before] = [await client(), disconnects];
         const session = await eb.createSession(input.code).catch((error) => {
           if (!(error instanceof EnableBankingError)) throw error;
           throw new Refused(409, "login_failed", { bank: login.bank.name }, error.summary);
         });
-        await update((next) => addSession(next, session));
+        const saved = await update((next) => {
+          if (disconnects !== before) return false;
+          addSession(next, session);
+          const old = Object.values(next.sessions).filter(
+            ({ id, bank }) => id !== session.session_id && bank.name === session.aspsp.name && bank.country === session.aspsp.country,
+          );
+          for (const { id, bank } of old) {
+            removeSession(next, id);
+            (next.replaced ??= []).push({ id, name: bank.name });
+          }
+          return true;
+        });
+        if (!saved) {
+          await end(session.session_id, login.bank.name);
+          throw new Refused(409, "unknown_login");
+        }
+        await endReplaced(false).catch(() => {}); // disconnect tries again
         return { bank: session.aspsp.name, accounts: session.accounts.length };
       },
     ],

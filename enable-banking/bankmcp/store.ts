@@ -1,5 +1,6 @@
 // From BankMCP 0.1.17 (src/store.ts), see ../LICENSE.bankmcp. Ours keeps the state as one secret in a key
-// vault instead of a file (../vault.mjs), has no watches, and remembers one bank login at a time.
+// vault instead of a file (../vault.mjs), has no watches, remembers one bank login at a time,
+// and ends the old consent when the same bank gets a new one.
 import type { Session } from "./enablebanking.ts";
 
 export interface StoredSession {
@@ -35,6 +36,8 @@ export interface Pending {
 export interface State {
   app_id?: string;
   pending?: Pending;
+  /** Consents that a newer one took the place of, until Enable Banking has ended them. */
+  replaced?: { id: string; name: string }[];
   sessions: Record<string, StoredSession>;
   accounts: Record<string, StoredAccount>;
 }
@@ -70,8 +73,9 @@ export function addSession(d: State, session: Session): void {
       label: (previous ?? d.accounts[a.uid])?.label,
     };
   }
-  // Sessions that no longer own any account are dead weight.
-  for (const s of Object.values(d.sessions)) {
-    if (s.id !== session.session_id && !Object.values(d.accounts).some((a) => a.session_id === s.id)) delete d.sessions[s.id];
-  }
+}
+
+export function removeSession(d: State, id: string): void {
+  delete d.sessions[id];
+  for (const a of Object.values(d.accounts)) if (a.session_id === id) delete d.accounts[a.uid];
 }

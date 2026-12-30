@@ -16,6 +16,7 @@ export interface Aspsp {
   country: string;
   psu_types?: string[];
   maximum_consent_validity?: number;
+  beta?: boolean;
 }
 
 export interface AccountResource {
@@ -209,6 +210,7 @@ export function enableBanking({ base, appId, sign, psuIp, timeoutMs = 60_000 }: 
       }),
 
     createSession: (code: string) => api<Session>(SESSION, "POST", "/sessions", { code }),
+    deleteSession: (sessionId: string) => api<unknown>(z.unknown(), "DELETE", `/sessions/${id(sessionId)}`),
     getSession: (sessionId: string) => api<{ status: string }>(STATUS, "GET", `/sessions/${id(sessionId)}`),
 
     getBalances: async (accountUid: string) => (await api<{ balances: Balance[] }>(BALANCES, "GET", `/accounts/${id(accountUid)}/balances`)).balances,
