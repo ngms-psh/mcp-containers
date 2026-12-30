@@ -1,0 +1,167 @@
+// Holds one open login that ../mitid has handed over, in a browser of its own that only reaches the
+// site's addresses. It is only in memory. It logs off by itself when nobody uses it any more.
+import { randomUUID } from "node:crypto";
+import http from "node:http";
+import { createRequire } from "node:module";
+
+import { openGate, tunnelIsUp, within } from "./gate.mjs";
+import { loggedIn, logOff, until } from "./site.mjs";
+
+const IDLE_MS = 180_000; // nobody uses it. Shorter than the app stays on without calls
+const MOST_MS = 1_200_000; // however much it is used
+const WAIT_MS = 20_000; // for the site to show that the person is logged in
+const MOST = 5_000_000; // characters in a login
+
+const host = (value) => typeof value === "string" && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(value);
+const text = (value) => typeof value === "string" && value !== "";
+
+/** `check`, `logOff` and `stop` can be left out. */
+function valid({ allowed, address, state, session, check, logOff: names, stop }) {
+  if (!Array.isArray(allowed) || !allowed.length || !allowed.every(host)) return false;
+  const https = (value) => typeof value === "string" && URL.canParse(value) && new URL(value).protocol === "https:";
+  const inside = (value) => https(value) && within(new URL(value).hostname, allowed);
+  return inside(address) && Array.isArray(state?.cookies) && Array.isArray(state.origins) &&
+    session !== null && typeof session === "object" &&
+    (check === undefined || (inside(check?.url) && text(check.field))) &&
+    (names === undefined || (Array.isArray(names) && names.length > 0 && names.every(text))) &&
+    (stop === undefined || (https(stop) && !inside(stop))); // prettier-ignore
+}
+
+/** What it gives to the page's own tab: session storage is in no other export. */
+async function restore(page, address, session) {
+  if (!Object.keys(session).length) return;
+  const { origin } = new URL(address);
+  const blank = (route) => route.fulfill({ contentType: "text/html", body: "" });
+  await page.route(`${origin}/**`, blank);
+  await page.goto(origin);
+  await page.evaluate((items) => Object.entries(items).forEach(([name, value]) => sessionStorage.setItem(name, value)), session);
+  await page.unroute(`${origin}/**`, blank);
+}
+
+export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, waitMs = WAIT_MS, launch = {}, context = {} }) {
+  const core = createRequire(import.meta.url);
+  const { tools } = core("playwright-core/lib/coreBundle");
+  const { StreamableHTTPServerTransport } = core("playwright-core/lib/utilsBundle");
+  let now = null;
+  let queue = Promise.resolve(); // one is opened or closed at a time
+  const next = (work) => (queue = queue.then(work, work));
+
+  async function open(given) {
+    if (now) await close(now, "another");
+    const gate = await openGate(given.allowed, tunnel);
+    let browser;
+    try {
+      browser = await chromium.launch({ channel: "chromium", args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"], ...launch, proxy: { server: gate.address } });
+      const pages = await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context, storageState: given.state });
+      const login = { id: randomUUID(), given, gate, browser, pages, mcp: new Map(), busy: 0, stopped: null };
+      // Where the site sends the person when all is done. The gate does not let the browser go there.
+      const stop = given.stop && new URL(given.stop);
+      pages.on("request", (request) => {
+        if (!stop || !request.isNavigationRequest()) return;
+        const to = new URL(request.url());
+        if (to.origin === stop.origin && to.pathname === stop.pathname) login.stopped ??= to.href;
+      });
+      const page = await pages.newPage();
+      await restore(page, given.address, given.session);
+      await page.goto(given.address, { waitUntil: "domcontentloaded", timeout: waitMs });
+      if (!given.check || (await until(async () => (await loggedIn(page, given.check)) === true, waitMs))) {
+        now = Object.assign(login, { began: Date.now(), used: Date.now() });
+        return login.id;
+      }
+    } catch {
+      // Never why, because it can hold an address.
+    }
+    await browser?.close().catch(() => {});
+    gate.close();
+    return null;
+  }
+
+  async function close(login, why) {
+    if (now !== login) return false;
+    now = null;
+    const { given, pages } = login;
+    let off = given.logOff ? false : null;
+    if (given.logOff) try {
+      const page = await pages.newPage(); // the other can be anywhere
+      await page.goto(given.address, { waitUntil: "domcontentloaded", timeout: 10_000 });
+      off = await logOff(page, given, 5_000);
+    } catch {
+      // The browser is closed anyway.
+    }
+    for (const transport of login.mcp.values()) await transport.close().catch(() => {});
+    await login.browser.close().catch(() => {});
+    login.gate.close();
+    log(JSON.stringify({ login: "closed", why, logged_off: off, seconds: Math.round((Date.now() - login.began) / 1_000) }));
+    return off;
+  }
+
+  const timer = setInterval(() => {
+    const login = now;
+    if (!login) return;
+    const time = Date.now();
+    if (time - login.began > mostMs) next(() => close(login, "too_long"));
+    else if (!login.busy && time - login.used > idleMs) next(() => close(login, "idle"));
+  }, Math.min(1_000, idleMs));
+
+  /** Playwright MCP, on the login's own browser. */
+  async function mcp(login, request, response) {
+    let transport = login.mcp.get(request.headers["mcp-session-id"]);
+    if (!transport) {
+      if (request.method !== "POST" || request.headers["mcp-session-id"]) return response.writeHead(404).end();
+      transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: randomUUID,
+        onsessioninitialized: (id) => login.mcp.set(id, transport),
+      });
+      const server = await tools.createConnection({ browser: { isolated: false } }, async () => login.pages);
+      await server.connect(transport);
+      const closed = transport.onclose;
+      transport.onclose = () => (login.mcp.delete(transport.sessionId), closed?.());
+    }
+    // An open stream that only listens is not use.
+    if (request.method === "POST") {
+      login.busy++;
+      response.once("close", () => (login.busy--, (login.used = Date.now())));
+    }
+    await transport.handleRequest(request, response);
+  }
+
+  async function answer(request, response) {
+    const [, id, what, ...more] = request.url.split("/");
+    const reply = (status, data) => {
+      response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(data && JSON.stringify(data));
+    };
+    if (id === "" && what === undefined) {
+      if (request.method === "DELETE") {
+        // Before the person logs in again, because logging off can end more than the old login.
+        await next(() => now && close(now, "another"));
+        return reply((await tunnelIsUp(tunnel)) ? 200 : 503);
+      }
+      if (request.method !== "POST") return reply(404);
+      let given;
+      try {
+        let sent = "";
+        for await (const part of request.setEncoding("utf8")) if ((sent += part).length > MOST) return reply(413);
+        given = JSON.parse(sent);
+        if (!valid(given)) return reply(400);
+      } catch {
+        return reply(400);
+      }
+      return reply(200, { id: await next(() => open(given)) });
+    }
+    const login = now;
+    if (!login || login.id !== id || more.length) return reply(404);
+    if (what === "mcp") return mcp(login, request, response);
+    if (what === undefined && request.method === "GET") return reply(200, { stopped: login.stopped });
+    if (what === undefined && request.method === "DELETE") return reply(200, { logged_off: await next(() => close(login, "done")) });
+    return reply(404);
+  }
+
+  const server = http.createServer((request, response) =>
+    answer(request, response).catch(() => (response.headersSent ? response.destroy() : response.writeHead(500).end())),
+  );
+  server.on("close", () => clearInterval(timer));
+  /** Logs off, for when the app is turned off. */
+  server.stop = () => next(() => now && close(now, "stopped"));
+  return server;
+}

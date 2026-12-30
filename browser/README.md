@@ -16,7 +16,7 @@ Three containers in the same app. Only `front` is reached from outside:
 | Container | Image and command | |
 | --- | --- | --- |
 | `front` | this one, with `/app/front/front.mjs` | Checks who calls and what they ask for. Port 8080 |
-| `browser` | this one, as it is | Playwright MCP. `127.0.0.1:8931` |
+| `browser` | this one, as it is | Playwright MCP on `127.0.0.1:8931`, and the program that holds an open login on `127.0.0.1:8932` |
 | `tunnel` | [`tunnel`](../tunnel) | The way out. `127.0.0.1:3128` |
 
 Keep it to one of each, because the pages are in its memory and a WireGuard server has one connection for each key. The image removes `IDENTITY_HEADER` before it starts, so a page that breaks out of the browser can't ask Azure for the app's identity, which can read the WireGuard file.
@@ -27,6 +27,11 @@ Keep it to one of each, because the pages are in its memory and a WireGuard serv
 | --- | --- | --- |
 | `POST`, `GET`, `DELETE /mcp` | `browse` | Playwright MCP, but only with the tools below. Each session has its own empty browser |
 | `GET /status` | `browse` | `200` when a page can be opened, `502` when the browser has not started yet, and `503` when the home network is down. The browser shows the same error for that as for a site that is down |
+| `DELETE /login` | `hand_over` | Ends the open login, if there is one. `200` when a new one can come |
+| `POST /login` | `hand_over` | An open login from [`mitid`](../mitid). Gives its `id`, or `null` when the site does not accept it here |
+| `POST`, `GET`, `DELETE /login/{id}/mcp` | `browse` | Playwright MCP on the open login, with the same tools but `browser_close`. All sessions share its page |
+| `GET /login/{id}` | `browse` | `stopped` is the whole address when the site sent the browser to `stop`, or `null`. It can hold a secret, so keep it from a log and an LLM. The text of the tools can hold it too |
+| `DELETE /login/{id}` | `browse` | Logs off and closes the browser |
 | `POST /check` | `check` | The tunnel's own [test of the file](../tunnel#does-the-file-work) |
 | `GET /health` | | `200` |
 
@@ -45,7 +50,14 @@ Any other tool or argument is refused, whoever asks. The list is in `front.mjs`.
 | `TENANT_ID` | The Entra ID tenant that callers come from |
 | `CLIENT_ID` | The app registration of this app. It must use version 2 tokens |
 | `CALLERS` | What each identity may do, by its object ID: `{"<object id>": ["browse", "check"]}`. Everyone else gets `403` |
-| `MCP`, `TUNNEL`, `CHECK` | Where the other two are, if not at the addresses above |
+| `MCP`, `LOGINS`, `TUNNEL`, `CHECK` | Where the others are, if not at the addresses above |
+
+### An open login
+
+- **A browser of its own,** which is never used for other pages and only reaches the addresses that came with the login. `gate.mjs` stops all others, also redirects.
+- **One at a time, and only in memory.** It is logged off and closed after 3 minutes without a call, after 20 minutes in all, when a new one comes, and when the app stops.
+- **The same as it was:** cookies, local storage, IndexedDB, session storage of the page's own site, and the address.
+- It runs in the same container as the browser for other pages, so a page that breaks out of that one could reach it.
 
 `access.mjs` checks the signature, issuer, audience, tenant and time of the token with [jose](https://github.com/panva/jose). Entra ID in front of the app must check it too, so one mistake is not enough to get in. [`mitid`](../mitid) uses the same file.
 

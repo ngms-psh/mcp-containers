@@ -5,6 +5,7 @@ import http from "node:http";
 import { pathToFileURL } from "node:url";
 
 import { entra } from "./access.mjs";
+import { within } from "./gate.mjs";
 import { CODE_TRIES, logIn } from "./login.mjs";
 import { SERVICES } from "./services.mjs";
 
@@ -14,21 +15,22 @@ const KEEP_MS = 300_000; // the result
 const LIMITS = [[3, 60_000], [30, 3_600_000]]; // logins begun, in case a caller goes in circles
 const REFUSED_MS = 600_000; // no login after CODE_TRIES refused codes in a row, because three lock the person's MitID for a while
 const REFUSED = ["wrong_code", "expired_code"];
-const PAST_CODE = ["password", "home", "off"]; // steps that MitID only gets to with a right code
+const PAST_CODE = ["password", "home", "hand_over", "off"]; // steps that MitID only gets to with a right code
+
+/** A token for the app's own identity. */
+async function identity(resource, env) {
+  const address = `${env.IDENTITY_ENDPOINT}?${new URLSearchParams({ "api-version": "2019-08-01", resource })}`;
+  const answer = await fetch(address, { headers: { "X-IDENTITY-HEADER": env.IDENTITY_HEADER }, signal: AbortSignal.timeout(10_000) });
+  if (!answer.ok) throw new Error("no token");
+  return (await answer.json()).access_token;
+}
 
 /** The login from the key vault, as `{"user": "...", "password": "..."}`. Null when there is none. */
 export function keyVault(vault, env = process.env) {
   return async () => {
-    const identity = `${env.IDENTITY_ENDPOINT}?${new URLSearchParams({
-      "api-version": "2019-08-01",
-      resource: "https://vault.azure.net",
-    })}`;
-    const get = (url, headers) => fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
-    const token = await get(identity, { "X-IDENTITY-HEADER": env.IDENTITY_HEADER });
-    if (!token.ok) throw new Error("no token");
-    const { access_token } = await token.json();
-    const found = await get(`${vault.replace(/\/$/, "")}/secrets/mitid?api-version=7.4`, {
-      Authorization: `Bearer ${access_token}`,
+    const found = await fetch(`${vault.replace(/\/$/, "")}/secrets/mitid?api-version=7.4`, {
+      headers: { Authorization: `Bearer ${await identity("https://vault.azure.net", env)}` },
+      signal: AbortSignal.timeout(10_000),
     });
     if (found.status === 404) return null;
     if (!found.ok) throw new Error("no secret");
@@ -41,8 +43,32 @@ export function keyVault(vault, env = process.env) {
   };
 }
 
-/** `run` is logIn with everything but the service, the credentials and the code. */
-export function createServer({ may, run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
+/**
+ * Gives an open login to the app with ../browser, which holds it (logins.mjs). `ready` wakes that app
+ * and ends the login it may have, while the person finds the code. `give` sends the login once and never again: if the answer is
+ * lost, the login is logged off here, and then it is worth nothing there either.
+ */
+export function browserApp(url, resource, env = process.env, { readyMs = 90_000, giveMs = 60_000 } = {}) {
+  const address = `${url.replace(/\/$/, "")}/login`;
+  const call = async (method, ms, body) =>
+    fetch(address, { method, body, headers: { Authorization: `Bearer ${await identity(resource, env)}` }, signal: AbortSignal.timeout(ms) });
+  const ready = async () => {
+    for (const end = Date.now() + readyMs; Date.now() < end; await new Promise((again) => setTimeout(again, 500))) {
+      const status = await call("DELETE", readyMs).then((answer) => answer.status, () => 0); // prettier-ignore
+      if (status === 200) return true;
+      if (status === 401 || status === 403) break;
+    }
+    return false;
+  };
+  const give = async (login) => {
+    const answer = await call("POST", giveMs, JSON.stringify(login));
+    return answer.ok ? (await answer.json()).id : null;
+  };
+  return { ready, give };
+}
+
+/** `run` is logIn with everything but the service, the credentials and the code. `browser` can hold a login that stays open. */
+export function createServer({ may, run, credentials, check, browser, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
   let begun = []; // when the logins of the last hour began
   let refused = 0; // codes in a row, also from one login to the next
@@ -53,7 +79,7 @@ export function createServer({ may, run, credentials, check, log = console.log, 
     refusedAt = clock();
   }
 
-  function begin(name) {
+  function begin(name, keep, more) {
     now?.stop.abort();
     const login = { id: randomUUID(), state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
@@ -73,12 +99,15 @@ export function createServer({ may, run, credentials, check, log = console.log, 
         login.stop.signal.addEventListener("abort", () => login.give?.(null), { once: true });
       });
     };
+    const service = { ...services[name], ...more };
     (async () => {
       let result;
       try {
         const found = await credentials();
+        const ready = keep && found && browser.ready();
+        const handOver = keep ? async (open) => ((await ready) ? browser.give(open) : null) : undefined;
         result = found
-          ? await run({ service: SERVICES[name], credentials: found, askForCode, tries: login.tries, signal: login.stop.signal })
+          ? await run({ service, credentials: found, askForCode, handOver, tries: login.tries, signal: login.stop.signal })
           : { ok: false, reason: "no_login" };
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
@@ -91,7 +120,7 @@ export function createServer({ may, run, credentials, check, log = console.log, 
       login.state = "done";
       login.result = result;
       setTimeout(() => now === login && (now = null), KEEP_MS).unref();
-      log(JSON.stringify({ service: name, codes: login.attempt, ...result }));
+      log(JSON.stringify({ service: name, codes: login.attempt, ...result, ...(result.held && { held: true }) }));
     })();
     return login;
   }
@@ -100,7 +129,7 @@ export function createServer({ may, run, credentials, check, log = console.log, 
     id,
     state,
     ...(state === "code" && { attempt, of: tries, last }),
-    ...(result && { ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {} }),
+    ...(result && { ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {}, held: result.held ?? null }),
   });
 
   async function answer(request) {
@@ -109,14 +138,17 @@ export function createServer({ may, run, credentials, check, log = console.log, 
     if (method === "GET" && root === "health" && id === undefined) return [200, { ok: true }];
     if (root !== "login" || more.length) return [404];
     if (method === "POST" && id === undefined) {
-      const { service } = await body(request);
-      if (!Object.hasOwn(SERVICES, service ?? "")) return [400];
+      const { service, keep = false, start, stop } = await body(request);
+      if (!Object.hasOwn(services, service ?? "")) return [400];
+      if (start !== undefined && !isIn(start, services[service].starts ?? [])) return [400];
+      if (typeof keep !== "boolean" || (keep && !browser)) return [400];
+      if (stop !== undefined && (!keep || !isHttps(stop) || isIn(stop, services[service].allowed))) return [400];
       if (refused >= CODE_TRIES && clock() - refusedAt < REFUSED_MS) return [423];
       const since = (ms) => begun.filter((time) => clock() - time < ms);
       if (LIMITS.some(([most, ms]) => since(ms).length >= most)) return [429];
       begun = since(LIMITS.at(-1)[1]);
       begun.push(clock());
-      now = begin(service);
+      now = begin(service, keep, { ...(start && { start }), ...(stop && { stop }) });
       return [202, shown(now)];
     }
     const login = now;
@@ -169,11 +201,19 @@ export function createServer({ may, run, credentials, check, log = console.log, 
   });
 }
 
+function isHttps(value) {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const { protocol, port, username, password } = new URL(value);
+  return protocol === "https:" && !port && !username && !password;
+}
+
+const isIn = (value, hosts) => isHttps(value) && within(new URL(value).hostname, hosts);
+
 async function body(request) {
   let sent = "";
   for await (const part of request) {
     sent += part;
-    if (sent.length > 1_000) throw new Error("too long");
+    if (sent.length > 4_000) throw new Error("too long");
   }
   return JSON.parse(sent) ?? {};
 }
@@ -185,6 +225,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     may: entra({ tenant: process.env.TENANT_ID, audience: process.env.CLIENT_ID, callers: JSON.parse(process.env.CALLERS || "{}") }),
     run: (options) => logIn({ chromium, tunnel, ...options }),
     credentials: keyVault(process.env.VAULT_URL),
+    browser: process.env.BROWSER_URL && browserApp(process.env.BROWSER_URL, process.env.BROWSER_RESOURCE),
     check: process.env.CHECK || "http://127.0.0.1:8081/check",
   }).listen(8080, () => console.log("ready"));
 }

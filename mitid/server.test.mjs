@@ -60,7 +60,7 @@ test("a login with one wrong code", async () => {
   await call("POST", `/login/${id}/code`, { code: CODE });
   const done = await until(id, "done");
   assert.deepEqual([done.ok, done.reason, done.logged_off], [true, null, true]);
-  assert.equal(runs[0].service, SERVICES.sundhed);
+  assert.deepEqual(runs[0].service, SERVICES.sundhed);
   assert.equal(log.length, 1);
   for (const secret of [USER, PASSWORD, CODE, "000000"]) assert.ok(!(log[0] + done.text).includes(secret));
 });
