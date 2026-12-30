@@ -14,7 +14,7 @@ async function listen(server) {
 }
 
 /** The front with a made-up Playwright MCP and tunnel behind it. */
-async function start({ may = async () => 200, up = true } = {}) {
+async function start({ may = async () => 200, up = true, browser = true } = {}) {
   const got = [];
   const mcp = await listen(
     http.createServer(async (request, response) => {
@@ -29,7 +29,7 @@ async function start({ may = async () => 200, up = true } = {}) {
     got.push({ url: request.url });
     response.writeHead(request.url === "/check" ? 200 : up ? 200 : 503).end('{"works":true}');
   })); // prettier-ignore
-  const url = await listen(createFront({ may, mcp: `${mcp}/mcp`, tunnel, check: `${tunnel}/check` }));
+  const url = await listen(createFront({ may, mcp: browser ? `${mcp}/mcp` : "http://127.0.0.1:1/mcp", tunnel, check: `${tunnel}/check` }));
   const send = (body, more = {}) =>
     fetch(`${url}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer secret" }, body: typeof body === "string" ? body : JSON.stringify(body), ...more });
   const use = async (name, args) => (await send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } })).text();
@@ -129,10 +129,12 @@ test("each caller only gets what it may", async () => {
 test("whether the home network is up, and the test of the file", async () => {
   const { url, got } = await start();
   assert.equal((await fetch(`${url}/status`)).status, 200);
-  assert.equal(got[0].url, "http://tunnel.invalid/status");
+  assert.deepEqual(got.map((one) => one.url), ["/mcp", "http://tunnel.invalid/status"]);
   assert.equal(await (await fetch(`${url}/check`, { method: "POST", body: "file" })).text(), '{"works":true}');
   assert.equal((await fetch(`${url}/check`)).status, 404);
   assert.equal((await fetch(`${url}/other`)).status, 404);
+  const early = await start({ browser: false }); // the containers start at the same time
+  assert.equal((await fetch(`${early.url}/status`)).status, 502);
   const down = await start({ up: false });
   assert.equal((await fetch(`${down.url}/status`)).status, 503);
 });

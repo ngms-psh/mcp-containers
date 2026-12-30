@@ -26,7 +26,7 @@ Keep it to one of each, because the pages are in its memory and a WireGuard serv
 | | Needs | |
 | --- | --- | --- |
 | `POST`, `GET`, `DELETE /mcp` | `browse` | Playwright MCP, but only with the tools below. Each session has its own empty browser |
-| `GET /status` | `browse` | `200` when the home network is up, and `503` when it is not. A browser shows the same error for that as for a site that is down |
+| `GET /status` | `browse` | `200` when a page can be opened, `502` when the browser has not started yet, and `503` when the home network is down. The browser shows the same error for that as for a site that is down |
 | `POST /check` | `check` | The tunnel's own [test of the file](../tunnel#does-the-file-work) |
 | `GET /health` | | `200` |
 

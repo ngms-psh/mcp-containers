@@ -85,8 +85,10 @@ export function createFront({ may, mcp, tunnel, check }) {
     response.end(await answer.text());
   }
 
-  /** 200 when the home network is up. The browser shows the same error for that as for a site that is down. */
-  function toStatus(_, response) {
+  /** 200 when both are ready. The browser shows the same error for a home network that is down as for a site that is. */
+  async function toStatus(_, response) {
+    // Any answer will do. Without a session it is an error.
+    await (await fetch(mcp, { signal: AbortSignal.timeout(8_000) })).body?.cancel();
     const { hostname: host, port } = new URL(tunnel);
     const asking = http.get({ host, port, path: "http://tunnel.invalid/status", timeout: 8_000 }, (answer) => {
       answer.resume();
