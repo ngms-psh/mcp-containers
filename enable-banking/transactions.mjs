@@ -5,7 +5,7 @@ import { daysAgo, isoDate, matchesQuery, round2, simplifyTransactions } from "./
 import { Refused } from "./refused.mjs";
 
 const MOST_PAGES = 50; // for one account
-const PENDING = new Set(["PDNG", "HOLD"]);
+const PENDING = new Set(["PDNG", "HOLD", "SCHD"]);
 
 const day = z.iso.date().optional();
 const amount = z.number().nonnegative().optional();
@@ -14,7 +14,14 @@ const account = z.string().min(1).max(200);
 
 const newestFirst = (x, y) => (y.date > x.date ? 1 : y.date < x.date ? -1 : 0);
 const sum = (list, sign) => round2(list.filter((t) => t.amount * sign > 0).reduce((all, t) => all + t.amount, 0));
-const nameOf = (a) => a.label ?? a.name ?? a.uid;
+export const nameOf = (a) => a.label ?? a.name ?? a.uid;
+
+/** By currency. */
+function totals(list) {
+  const all = {};
+  for (const { currency, amount } of list) all[currency] = round2((all[currency] ?? 0) + amount);
+  return all;
+}
 
 /** Also a part of a word, so "forsikring" finds "Bilforsikring". A number must be whole, or 45 would find 1450. */
 function fits(transaction, query) {
@@ -50,11 +57,13 @@ export function transactionCalls({ read, find, ask, log }) {
     } while (next && pages < most);
     const type = ({ bank_transaction_code: code }) => code?.description || [code?.code, code?.sub_code].filter(Boolean).join("-") || undefined;
     const transactions = simplifyTransactions(raw).map((t, n) => ({ ...t, transaction_type: type(raw[n]) }));
-    const got = { session, fetched_at, raw, next, transactions };
+    const got = { session, uid: found.uid, fetched_at, raw, next, transactions };
     // Not when the consent ended while the bank answered.
     if ((await read()).accounts[found.uid]?.session_id === session) {
-      known.set(key, got);
-      transactions.forEach((simple, n) => byId.set(JSON.stringify([found.uid, simple.id]), { session, simple, raw: raw[n] }));
+      // New numbers take the place of the older ones of every period, and never the other way.
+      if (refresh) for (const [other, { uid, fetched_at: at }] of known) if (uid === found.uid && at < fetched_at) known.delete(other);
+      if (!(known.get(key)?.fetched_at > fetched_at)) known.set(key, got);
+      transactions.forEach((simple, n) => byId.set(JSON.stringify([found.uid, simple.id]), { session, simple, raw: raw[n], fetched_at }));
     }
     return got;
   }
@@ -128,9 +137,8 @@ export function transactionCalls({ read, find, ask, log }) {
           .filter((t) => fits(t, query) && between(t))
           .sort(newestFirst)
           .map(({ account_uid, ...t }) => ({ account: names.get(account_uid), account_uid, ...t }));
-        const totals = {};
-        for (const { currency, amount } of matches) totals[currency] = round2((totals[currency] ?? 0) + amount);
-        return { query, count: matches.length, totals, complete: checked.every((one) => one.complete), checked, transactions: matches };
+        const pending = matches.filter((t) => PENDING.has(t.status));
+        return { query, count: matches.length, totals: totals(matches), pending: { count: pending.length, totals: totals(pending) }, complete: checked.every((one) => one.complete), checked, transactions: matches };
       },
     ],
     // Everything the bank says about one of those that the other two have given.
@@ -140,14 +148,19 @@ export function transactionCalls({ read, find, ask, log }) {
         const found = await find(account);
         const one = byId.get(JSON.stringify([found.uid, id]));
         if (one?.session !== found.session_id) throw new Refused(404, "unknown_transaction");
-        // Few banks have more than what was in the list. Then that is the answer.
-        const more =
-          one.raw.transaction_id &&
-          (await ask(found.session_id, (eb) => eb.getTransaction(found.uid, one.raw.transaction_id)).catch((error) => {
+        // Many banks have no more than what was in the list. If the rest can't be read, the list is still an answer.
+        let more, details_error; // prettier-ignore
+        if (one.raw.transaction_id) {
+          try {
+            more = await ask(found.session_id, (eb) => eb.getTransaction(found.uid, one.raw.transaction_id));
+          } catch (error) {
             if (!(error instanceof Refused) || error.answer.error === "consent_lost") throw error;
-          }));
-        const details = Object.fromEntries(Object.entries({ ...one.raw, ...more }).filter(([, value]) => value !== null));
-        return { account: nameOf(found), uid: found.uid, ...one.simple, details };
+            details_error = error.answer.error;
+            log(JSON.stringify({ call: "get_transaction", error: details_error, cause: error.cause }));
+          }
+        }
+        const said = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([, value]) => value !== null));
+        return { account: nameOf(found), uid: found.uid, ...one.simple, fetched_at: one.fetched_at, details_error, details: { ...said(one.raw), ...said(more) } };
       },
     ],
   };

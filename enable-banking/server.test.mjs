@@ -536,6 +536,7 @@ test("a search finds a part of a word, a whole number or an amount, in every acc
   assert.deepEqual(await search({ query: "erna", accounts: ["Lønkonto"] }), []);
   const { data } = await call("search_transactions", { query: "kiosken" });
   assert.deepEqual([data.count, data.totals, data.complete, data.checked.length], [2, { DKK: -40 }, true, 2]);
+  assert.deepEqual((await call("search_transactions", { query: "bageren" })).data.pending, { count: 1, totals: { DKK: -45.5 } });
   assert.notEqual(data.transactions[0].id, data.transactions[1].id);
   assert.equal((await call("search_transactions", { query: " " })).data.error, "invalid_input");
 });
@@ -555,10 +556,11 @@ test("everything about one transaction, from the bank when it has more", async (
   assert.equal((await call("get_transaction", { account: "u1", id: "r1" })).data.error, "unknown_transaction");
   await call("search_transactions", { query: "forsikring" });
   const plain = (await call("get_transaction", { account: "u1", id: "r1" })).data;
-  assert.deepEqual([plain.amount, plain.details.remittance_information], [-450, ["Police 1044"]]);
-  bank.replies["GET /accounts/u1/transactions/t1"] = [200, { ...plain.details, reference_number: "RF07", note: null }];
+  assert.deepEqual([plain.amount, plain.details.remittance_information, plain.details_error], [-450, ["Police 1044"], "bank_unavailable"]);
+  assert.ok(plain.fetched_at);
+  bank.replies["GET /accounts/u1/transactions/t1"] = [200, { ...plain.details, reference_number: "RF07", note: null, remittance_information: null }];
   const more = (await call("get_transaction", { account: "u1", id: "r1" })).data;
-  assert.deepEqual([more.details.reference_number, "note" in more.details], ["RF07", false]);
+  assert.deepEqual([more.details.reference_number, "note" in more.details, more.details.remittance_information, more.details_error], ["RF07", false, ["Police 1044"], undefined]);
   bank.asked.length = 0;
   assert.equal((await call("get_transaction", { account: "u1", id: "r2" })).data.amount, 8000);
   assert.equal(bank.asked.length, 0); // the bank has no more about that one
@@ -571,6 +573,10 @@ test("transactions are used again while the app is on, and never saved or logged
   assert.equal(bank.asked.length, 1);
   await call("get_transactions", { account: "u1", refresh: true });
   assert.equal(bank.asked.length, 2);
+  bank.replies["GET /accounts/u1/transactions"] = [200, { transactions: [] }];
+  await call("get_transactions", { account: "u1", from: date(3), refresh: true });
+  assert.equal((await call("get_transactions", { account: "u1" })).data.count, 0); // nor another period
+  delete bank.replies["GET /accounts/u1/transactions"];
   await call("search_transactions", { query: "forsikring" });
   assert.ok(!/forsikring|Kiosken|450/i.test(vault.saved + log.join()));
   await call("disconnect");

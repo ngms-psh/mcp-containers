@@ -9,13 +9,13 @@ import { daysLeft, describeAccount, isoDate, simplifyBalances } from "./bankmcp/
 import { EnableBankingError, enableBanking, sessionLost } from "./bankmcp/enablebanking.ts";
 import { addSession, isLive, removeSession } from "./bankmcp/store.ts";
 import { Refused } from "./refused.mjs";
-import { transactionCalls } from "./transactions.mjs";
+import { nameOf, transactionCalls } from "./transactions.mjs";
 import { VaultError, keyVault } from "./vault.mjs";
 
 const MOST = 10_000; // characters in a call
 const DAY = 86_400; // seconds
-const WRONG_PERIOD = new Set(["WRONG_TRANSACTIONS_PERIOD", "WRONG_DATE_INTERVAL", "DATE_FROM_IN_FUTURE"]);
 const CONSENT = 180 * DAY; // the longest a bank may give
+const WRONG_PERIOD = new Set(["WRONG_TRANSACTIONS_PERIOD", "WRONG_DATE_INTERVAL", "DATE_FROM_IN_FUTURE"]);
 
 /** `store` is the key vault: `sign`, `read` and `write`. */
 export function createServer({ may, store, base = "https://api.enablebanking.com", redirectUrl, psuIp, timeoutMs, log = console.log }) {
@@ -289,7 +289,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       { account: z.string().min(1).max(200), refresh: z.boolean().default(false) },
       async ({ account, refresh }) => {
         const found = await find(account);
-        return { account: found.label ?? found.name ?? found.uid, uid: found.uid, ...(await balances(found, refresh)) };
+        return { account: nameOf(found), uid: found.uid, ...(await balances(found, refresh)) };
       },
     ],
     start_consent: [

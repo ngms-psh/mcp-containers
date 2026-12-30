@@ -32,7 +32,7 @@ Each call is a `POST` to port 8080 with JSON. `/health` needs no token.
 | `/get_balances` | `{"account": "savings"}`, and `"refresh": true` for new numbers. The label, name, number or `uid`. `booked` is what is on the account when `booked_type` is `CLBD` or `ITBD`. Otherwise the bank gave no booked balance, and it can have credit in it, as `available` can |
 | `/get_transactions` | `{"account": "savings", "from": "2026-12-01", "to": "2026-12-31"}`, the last 30 days if there are no dates. Newest first, and money out is negative. `pending` has its own sums, and those are also in `total_in` and `total_out`. When `complete` is false, there was more than `max_pages`, and `continuation` can be sent back to go on |
 | `/search_transactions` | `{"query": "insurance"}`, `{"min_amount": 450, "max_amount": 450}` or both, for the last 90 days in every account, or `accounts`, `from` and `to`. A part of a word is enough, but a number must be whole. `checked` says what was read in each account |
-| `/get_transaction` | `{"account": "savings", "id": "..."}`, with an `id` from one of the two above since the app was turned on. `details` is everything the bank says |
+| `/get_transaction` | `{"account": "savings", "id": "..."}`, with an `id` from one of the two above since the app was turned on. `details` is everything the bank says. With `details_error`, it is only what was in the list |
 | `/set_account_label` | `{"account": "u1", "label": "savings"}`. The label can be used instead of the `uid`. An empty one removes it |
 | `/get_app` | The public key to make an app at Enable Banking with, the redirect URL to give it, and its `app_id` when that has been saved |
 | `/set_app` | `{"app_id": "..."}`, from Enable Banking. It can't be changed while a bank is connected |
