@@ -128,7 +128,6 @@ test("the user ID and password come from the key vault with the app's own identi
       const url = new URL(request.url, "http://x");
       if (url.pathname === "/token") {
         assert.equal(request.headers["x-identity-header"], "h");
-        assert.equal(url.searchParams.get("client_id"), "c");
         return response.end(JSON.stringify({ access_token: "t" }));
       }
       assert.equal(url.pathname, "/secrets/mitid");
@@ -136,7 +135,7 @@ test("the user ID and password come from the key vault with the app's own identi
       response.writeHead(status).end(JSON.stringify({ value }));
     }),
   );
-  const read = keyVault(`${vault}/`, { IDENTITY_ENDPOINT: `${vault}/token`, IDENTITY_HEADER: "h", AZURE_CLIENT_ID: "c" });
+  const read = keyVault(`${vault}/`, { IDENTITY_ENDPOINT: `${vault}/token`, IDENTITY_HEADER: "h" });
   value = JSON.stringify({ user: USER, password: PASSWORD });
   assert.deepEqual(await read(), { user: USER, password: PASSWORD });
   value = "slettet";
@@ -145,4 +144,27 @@ test("the user ID and password come from the key vault with the app's own identi
   assert.equal(await read(), null);
   status = 403;
   await assert.rejects(read);
+});
+
+test("the tunnel's test is passed on as it is, and nothing else", async () => {
+  const seen = [];
+  let status = 200;
+  const tunnel = await listen(
+    http.createServer(async (request, response) => {
+      let sent = "";
+      for await (const part of request) sent += part;
+      seen.push([request.method, request.url, sent]);
+      response.writeHead(status, { "Content-Type": "application/json" }).end('{"works":true}');
+    }),
+  );
+  const { call } = await start({ check: `${tunnel}/check` });
+  assert.deepEqual((await call("POST", "/check")).works, true);
+  status = 503;
+  assert.equal((await call("POST", "/check", { a: 1 })).status, 503);
+  assert.deepEqual(seen, [["POST", "/check", ""], ["POST", "/check", '{"a":1}']]);
+  for (const path of ["/check/x", "/check?x=1", "/status"]) assert.equal((await call("POST", path)).status, 404);
+  assert.equal((await call("GET", "/check")).status, 404);
+  assert.equal(seen.length, 2);
+  const without = await start({ check: "http://127.0.0.1:1/check" });
+  assert.equal((await without.call("POST", "/check")).status, 502);
 });

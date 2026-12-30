@@ -17,8 +17,8 @@ It has no login of its own, so the app must have one in front. Keep it to one co
 | Variable | |
 | --- | --- |
 | `VAULT_URL` | The Azure Key Vault with the secret `mitid`: `{"user": "...", "password": "..."}`. It is read for each login with the container app's managed identity |
-| `AZURE_CLIENT_ID` | The client ID of the identity, if it is a user-assigned one |
 | `TUNNEL` | The address of the tunnel. `http://127.0.0.1:3128` if not set |
+| `CHECK` | Where the tunnel tests its WireGuard file. `http://127.0.0.1:8081/check` if not set |
 
 ## Use
 
@@ -30,6 +30,7 @@ It answers on port 8080, and at `/health`.
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
 | `POST /login/{id}/code` | `{"code": "123456"}`, when `state` is `code` |
 | `DELETE /login/{id}` | Stops it |
+| `POST /check` | Is passed on to the tunnel, with the answer as it is. The tunnel only answers inside the app |
 
 `state` is `starting`, `code` (MitID is ready for a code, and has 3 minutes to get it), `checking` or `done`. With `code` comes `attempt`, and `last` is why the code before was refused. With `done` comes `ok`, `logged_off` and `reason`, which is one of `REASONS` in `login.mjs`, or `no_login` when the key vault has none. `times` has the seconds until MitID was ready for the code and until the person was logged in.
 

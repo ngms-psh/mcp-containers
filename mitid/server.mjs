@@ -17,7 +17,6 @@ export function keyVault(vault, env = process.env) {
     const identity = `${env.IDENTITY_ENDPOINT}?${new URLSearchParams({
       "api-version": "2019-08-01",
       resource: "https://vault.azure.net",
-      ...(env.AZURE_CLIENT_ID && { client_id: env.AZURE_CLIENT_ID }),
     })}`;
     const get = (url, headers) => fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
     const token = await get(identity, { "X-IDENTITY-HEADER": env.IDENTITY_HEADER });
@@ -38,7 +37,7 @@ export function keyVault(vault, env = process.env) {
 }
 
 /** `run` is logIn with everything but the service, the credentials and the code. */
-export function createServer({ run, credentials, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS }) {
+export function createServer({ run, credentials, check, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS }) {
   let now = null; // the login that runs, or the last one
 
   function begin(name) {
@@ -113,7 +112,24 @@ export function createServer({ run, credentials, log = console.log, codeMs = COD
     return [404];
   }
 
+  /** The tunnel's own test of the WireGuard file. It only answers inside the app. */
+  async function test(request, response) {
+    const chunks = [];
+    let size = 0;
+    for await (const part of request) {
+      if ((size += part.length) > 8_192) return response.writeHead(413).end();
+      chunks.push(part);
+    }
+    const answer = await fetch(check, { method: "POST", body: Buffer.concat(chunks), signal: AbortSignal.timeout(60_000) });
+    const text = await answer.text();
+    response.writeHead(answer.status, { "Content-Type": answer.headers.get("content-type") ?? "text/plain" });
+    response.end(text);
+  }
+
   return http.createServer(async (request, response) => {
+    if (check && request.method === "POST" && request.url === "/check") {
+      return test(request, response).catch(() => response.writeHead(502).end());
+    }
     let status, data;
     try {
       [status, data] = await answer(request);
@@ -140,5 +156,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   createServer({
     run: (options) => logIn({ chromium, tunnel, ...options }),
     credentials: keyVault(process.env.VAULT_URL),
+    check: process.env.CHECK || "http://127.0.0.1:8081/check",
   }).listen(8080, () => console.log("ready"));
 }
