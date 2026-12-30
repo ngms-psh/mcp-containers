@@ -19,8 +19,8 @@ async function serve(answer) {
 
 /** It signs, and never gives the private key away. */
 export async function fakeVault({ key = privateKey } = {}) {
-  const vault = { saved: null, writes: 0, down: false };
-  const { url, close } = await serve((request, sent) => {
+  const vault = { saved: null, writes: 0, down: false, slow: [], failures: 0, failWrites: false };
+  const { url, close } = await serve(async (request, sent) => {
     const { pathname } = new URL(request.url, "http://x");
     if (vault.down) return [500, {}];
     if (pathname === "/token") return request.headers["x-identity-header"] === "h" ? [200, { access_token: "t", expires_on: "9999999999" }] : [401, {}];
@@ -33,8 +33,13 @@ export async function fakeVault({ key = privateKey } = {}) {
       const digest = Buffer.from(sent.value, "base64url");
       return [200, { kid, value: privateEncrypt(key, Buffer.concat([prefix, digest])).toString("base64url") }];
     }
-    if (pathname === "/secrets/enable-banking" && request.method === "GET") return vault.saved ? [200, { value: vault.saved }] : [404, {}];
+    if (pathname === "/secrets/enable-banking" && request.method === "GET") {
+      const answer = vault.saved ? [200, { value: vault.saved }] : [404, {}];
+      await new Promise((late) => setTimeout(late, vault.slow.shift() ?? 0));
+      return answer;
+    }
     if (pathname === "/secrets/enable-banking" && request.method === "PUT") {
+      if (vault.failWrites || vault.failures-- > 0) return [500, {}];
       vault.saved = sent.value;
       vault.writes += 1;
       return [200, {}];

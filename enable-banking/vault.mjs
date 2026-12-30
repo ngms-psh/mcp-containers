@@ -4,6 +4,9 @@ import { createHash } from "node:crypto";
 
 const NAME = "enable-banking"; // of both the key and the secret
 
+/** With words of our own only, so they can be logged. */
+export class VaultError extends Error {}
+
 export function keyVault(vault, env = process.env) {
   const base = new URL(vault).origin;
   let token = { value: "", until: 0 };
@@ -16,7 +19,7 @@ export function keyVault(vault, env = process.env) {
         headers: { "X-IDENTITY-HEADER": env.IDENTITY_HEADER },
         signal: AbortSignal.timeout(10_000),
       });
-      if (!answer.ok) throw new Error("no token");
+      if (!answer.ok) throw new VaultError("no token");
       const { access_token, expires_on } = await answer.json();
       token = { value: access_token, until: Number(expires_on) };
     }
@@ -31,14 +34,14 @@ export function keyVault(vault, env = process.env) {
       signal: AbortSignal.timeout(10_000),
     });
     if (answer.status === 404) return null;
-    if (!answer.ok) throw new Error(`the key vault answered ${answer.status}`);
+    if (!answer.ok) throw new VaultError(`the key vault answered ${answer.status}`);
     return answer.json();
   }
 
   return {
     async sign(text) {
       key ??= (await ask("GET", `${base}/keys/${NAME}`))?.key.kid;
-      if (!key?.startsWith(`${base}/keys/${NAME}/`)) throw new Error("no key");
+      if (!key?.startsWith(`${base}/keys/${NAME}/`)) throw new VaultError("no key");
       const digest = createHash("sha256").update(text).digest("base64url");
       return Buffer.from((await ask("POST", `${key}/sign`, { alg: "RS256", value: digest })).value, "base64url");
     },

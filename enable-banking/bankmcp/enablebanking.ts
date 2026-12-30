@@ -14,11 +14,8 @@ export interface Amount {
 export interface Aspsp {
   name: string;
   country: string;
-  logo?: string;
   psu_types?: string[];
   maximum_consent_validity?: number;
-  sandbox?: boolean;
-  beta?: boolean;
 }
 
 export interface AccountResource {
@@ -108,7 +105,8 @@ export class EnableBankingError extends Error {
   }
   /** Status and code only. Safe to log: the body can carry the bank's own text. */
   get summary(): string {
-    return `${this.status}${this.code ? ` ${this.code}` : ""}`;
+    const known = this.code !== undefined && /^[A-Z]+(_[A-Z]+)+$/.test(this.code);
+    return `${this.status}${known ? ` ${this.code}` : ""}`;
   }
 }
 
@@ -119,7 +117,7 @@ const b64url = (input: Buffer | string) => Buffer.from(input).toString("base64ur
 /** Signs `<header>.<payload>` with RS256 and gives the signature. */
 export type Sign = (text: string) => Promise<Buffer>;
 
-export async function signJwt(appId: string, sign: Sign, now: number): Promise<string> {
+async function signJwt(appId: string, sign: Sign, now: number): Promise<string> {
   const header = b64url(JSON.stringify({ typ: "JWT", alg: "RS256", kid: appId }));
   const payload = b64url(JSON.stringify({ iss: "enablebanking.com", aud: "api.enablebanking.com", iat: now, exp: now + 3600 }));
   return `${header}.${payload}.${b64url(await sign(`${header}.${payload}`))}`;
@@ -132,9 +130,11 @@ const bank = z.looseObject({ name: z.string(), country: z.string() });
 const BALANCES = z.looseObject({ balances: z.array(z.looseObject({ balance_amount: amount, balance_type: z.string() })) });
 const BANKS = z.looseObject({ aspsps: z.array(bank) });
 const AUTH = z.looseObject({ url: z.url({ protocol: /^https$/ }) });
+// One that the bank has closed or blocked can be without a uid, and nothing can be read from it.
+const account = z.looseObject({ uid: z.string(), currency: z.string(), identification_hash: z.string() });
 const SESSION = z.looseObject({
   session_id: z.string(),
-  accounts: z.array(z.looseObject({ uid: z.string(), currency: z.string(), identification_hash: z.string() })),
+  accounts: z.array(z.unknown()).transform((all) => all.flatMap((one) => account.safeParse(one).data ?? [])),
   aspsp: bank,
   psu_type: z.string(),
   access: z.looseObject({ valid_until: z.iso.datetime({ offset: true }) }),

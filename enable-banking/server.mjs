@@ -8,7 +8,7 @@ import { z } from "zod";
 import { describeAccount, isoDate, simplifyBalances } from "./bankmcp/data.ts";
 import { EnableBankingError, enableBanking, sessionLost } from "./bankmcp/enablebanking.ts";
 import { addSession, isLive } from "./bankmcp/store.ts";
-import { keyVault } from "./vault.mjs";
+import { VaultError, keyVault } from "./vault.mjs";
 
 const MOST = 10_000; // characters in a call
 const DAY = 86_400; // seconds
@@ -25,6 +25,7 @@ class Refused extends Error {
 /** `store` is the key vault: `sign`, `read` and `write`. */
 export function createServer({ may, store, base = "https://api.enablebanking.com", redirectUrl, psuIp, timeoutMs, log = console.log }) {
   let state; // as it is in the key vault. Only this program writes it
+  let reading; // the same read for everyone who asks before it is there
   let turn = Promise.resolve();
   let bank; // the client for the app in `state`
 
@@ -32,13 +33,16 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
     try {
       return await work();
     } catch (error) {
-      throw new Refused(503, "key_vault_unavailable", {}, error.message);
+      throw new Refused(503, "key_vault_unavailable", {}, error instanceof VaultError ? error.message : error.name);
     }
   };
 
   async function read() {
-    state ??= { sessions: {}, accounts: {}, ...(await vault(() => store.read())) };
-    return state;
+    if (state) return state;
+    reading ??= vault(() => store.read()).finally(() => (reading = undefined));
+    const found = await reading;
+    if (!found) return { sessions: {}, accounts: {} }; // asks again next time
+    return (state ??= { sessions: {}, accounts: {}, ...found });
   }
 
   /** One at a time. Nothing is changed here when it can't be saved. */
@@ -46,12 +50,24 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
     const work = turn.then(async () => {
       const next = structuredClone(await read());
       const result = change(next);
-      await vault(() => store.write(next));
+      await vault(() => save(next));
       state = next;
       return result;
     });
     turn = work.catch(() => {});
     return work;
+  }
+
+  /** Tries again, because a consent that isn't saved is lost, and the person must log in at the bank again. */
+  async function save(next) {
+    for (const wait of [200, 800]) {
+      try {
+        return await store.write(next);
+      } catch {
+        await new Promise((again) => setTimeout(again, wait));
+      }
+    }
+    return store.write(next);
   }
 
   async function client() {
@@ -91,7 +107,8 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       }
       if (error.applicationInactive) throw new Refused(409, "app_inactive", {}, error.summary);
       const lost = sessionId && (await sessionLost(eb, sessionId, error));
-      if (lost) {
+      // Not when a new consent took its place while the bank answered.
+      if (lost && (await read()).sessions[sessionId]) {
         await mark(sessionId, lost);
         throw refuse(409, "consent_lost");
       }
@@ -99,14 +116,15 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
     }
   }
 
+  /** The answer from the bank matters more than whether this is saved. */
   async function mark(sessionId, status) {
-    if ((await read()).sessions[sessionId]?.status === status) return;
-    await update((next) => next.sessions[sessionId] && (next.sessions[sessionId].status = status));
+    if ([undefined, status].includes((await read()).sessions[sessionId]?.status)) return;
+    await update((next) => next.sessions[sessionId] && (next.sessions[sessionId].status = status)).catch(() => {});
   }
 
   async function balances(account) {
     const id = account.session_id;
-    const got = await ask(state.sessions[id]?.bank.name, (eb) => eb.getBalances(account.uid), id);
+    const got = await ask((await read()).sessions[id]?.bank.name, (eb) => eb.getBalances(account.uid), id);
     await mark(id, "AUTHORIZED"); // an answer proves that the consent works
     return simplifyBalances(got);
   }
@@ -118,15 +136,15 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       async ({ include_balances }) => {
         const { accounts, sessions } = await read();
         const one = async (account) => {
-          const base = describeAccount(account, sessions[account.session_id]);
-          if (!include_balances) return base;
+          const described = describeAccount(account, sessions[account.session_id]);
+          if (!include_balances) return described;
           try {
             const { booked, available, reference_date } = await balances(account);
-            return { ...base, booked, available, balance_date: reference_date };
+            return { ...described, booked, available, balance_date: reference_date };
           } catch (error) {
             if (!(error instanceof Refused)) throw error;
             log(JSON.stringify({ call: "list_accounts", error: error.answer.error, cause: error.cause }));
-            return { ...base, balance_error: error.answer.error };
+            return { ...described, balance_error: error.answer.error };
           }
         };
         return { accounts: await Promise.all(Object.values(accounts).map(one)), as_of: isoDate() };
@@ -165,7 +183,11 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
           delete next.pending;
           return pending;
         });
-        const session = await ask(login.bank.name, (eb) => eb.createSession(input.code));
+        const eb = await client();
+        const session = await eb.createSession(input.code).catch((error) => {
+          if (!(error instanceof EnableBankingError)) throw error;
+          throw new Refused(409, "login_failed", { bank: login.bank.name }, error.summary);
+        });
         await update((next) => addSession(next, session));
         return { bank: session.aspsp.name, accounts: session.accounts.length };
       },
@@ -194,7 +216,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
     if (allowed !== 200) return send(allowed);
     if (request.method !== "POST" || !Object.hasOwn(calls, name)) return send(404);
     const began = Date.now();
-    let [status, data, cause] = [200];
+    let status = 200, data, cause; // prettier-ignore
     try {
       data = await answer(name, request);
     } catch (error) {

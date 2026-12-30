@@ -206,3 +206,78 @@ test("the log has what was asked for and how it went, and nothing private", asyn
   assert.deepEqual([lines[5].error, lines[5].cause, lines[6].status], ["bank_unavailable", "500", 200]); // one account of two
   for (const secret of [...SECRETS, "u1", "good"]) assert.ok(!log.join().includes(secret), secret);
 });
+
+test("two calls at the same time, when it has just been turned on, don't undo each other", async () => {
+  const { call, vault, again } = await start({ connected: false });
+  const { data } = await call("start_consent", { bank: "Testbanken", country: "DK" });
+  await again();
+  vault.slow = [150, 0]; // the first read is the last to answer
+  const login = { state: new URL(data.url).searchParams.get("state"), code: "good" };
+  const list = call("list_accounts");
+  while (vault.slow.length > 1) await new Promise((later) => setTimeout(later, 5));
+  assert.equal((await call("finish_consent", login)).status, 200);
+  await list;
+  assert.equal((await call("list_accounts")).data.accounts.length, 2);
+  assert.equal((await call("finish_consent", login)).data.error, "unknown_login");
+});
+
+test("the bank's own words and what is in the key vault never get to the log", async () => {
+  const { call, bank, vault, log, again } = await start();
+  for (const error of ["Account DK5000400440116243 of Erna Eksempel has 4321.09", "LØNKONTO"]) {
+    bank.replies["GET /accounts/u1/balances"] = [400, { error }];
+    await call("get_balances", { account: "u1" });
+  }
+  vault.saved = '{"name":Erna Eksempel}';
+  await again();
+  assert.equal((await call("list_accounts")).status, 503);
+  for (const secret of [...SECRETS, "LØN", "Erna"]) assert.ok(!log.join().includes(secret), secret);
+});
+
+test("an account the bank has closed does not stop the login", async () => {
+  const { bank, vault, logIn } = await start({ connected: false });
+  const { accounts, ...rest } = session();
+  bank.replies["POST /sessions"] = [200, { ...rest, accounts: [{ currency: "DKK", identification_hash: "h0" }, ...accounts] }];
+  assert.deepEqual((await logIn()).data, { bank: "Testbanken", accounts: 2 });
+  assert.deepEqual(Object.keys(JSON.parse(vault.saved).accounts), ["u1", "u2"]);
+});
+
+test("a new consent is not lost when it can't be saved at once", async () => {
+  const { call, bank, vault, again } = await start({ connected: false });
+  const { data } = await call("start_consent", { bank: "Testbanken", country: "DK" });
+  bank.replies["POST /sessions"] = () => ((vault.failures = 1), [200, session()]);
+  assert.equal((await call("finish_consent", { state: new URL(data.url).searchParams.get("state"), code: "good" })).status, 200);
+  await again();
+  assert.equal((await call("list_accounts")).data.accounts.length, 2);
+});
+
+test("an answer from the bank gets through when the key vault does not", async () => {
+  const { call, bank, vault } = await start();
+  await call("get_balances", { account: "u1" });
+  vault.failWrites = true;
+  bank.replies = { "GET /accounts/u1/balances": [401, { error: "EXPIRED_SESSION" }], "GET /sessions/s1": [200, { status: "EXPIRED" }] };
+  assert.equal((await call("get_balances", { account: "u1" })).data.error, "consent_lost");
+});
+
+test("a consent that is replaced while the bank answers is not called lost", async () => {
+  const { call, bank, logIn } = await start();
+  let late;
+  bank.replies = {
+    "GET /accounts/u1/balances": () => new Promise((answer) => (late = () => answer([401, { error: "CLOSED_SESSION" }]))),
+    "GET /sessions/s1": [200, { status: "CLOSED" }],
+    "POST /sessions": [200, session("s2", ["u3", "u4"])],
+  };
+  const asked = call("get_balances", { account: "u1" });
+  while (!late) await new Promise((again) => setTimeout(again, 5));
+  await logIn();
+  late();
+  assert.deepEqual(await asked, { status: 502, data: { error: "bank_refused", bank: "Testbanken" } });
+});
+
+test("a login that the bank does not accept must be started again", async () => {
+  const { bank, logIn } = await start({ connected: false });
+  assert.deepEqual(await logIn("wrong"), { status: 409, data: { error: "login_failed", bank: "Testbanken" } });
+  bank.replies["POST /sessions"] = [429, {}];
+  assert.equal((await logIn()).data.error, "login_failed");
+  delete bank.replies["POST /sessions"];
+  assert.equal((await logIn()).status, 200);
+});
