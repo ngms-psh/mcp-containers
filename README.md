@@ -21,7 +21,7 @@ Each server has its own folder with:
 
 ## Updates
 
-Dependabot looks for new versions once a week. An npm package must be seven days old first, unless the update fixes a vulnerability. When the tests pass, small updates are merged and published automatically (`.github/small_update.sh`). Larger ones, and new versions of GitHub Actions and `handle-mcp`, wait for a person. BankMCP is not looked for, see [`enable-banking`](enable-banking).
+Dependabot looks for new versions once a week. An npm package must be seven days old first, unless the update fixes a vulnerability. When the tests pass, small updates are merged and published automatically (`.github/small_update.sh`). Larger ones, and new versions of GitHub Actions and `handle-mcp`, wait for a person. BankMCP is not looked for. Instead, `.github/bankmcp_changes.sh` makes an issue when its code has changed, see [`enable-banking`](enable-banking).
 
 The tag `main` is always the newest image that passed, and it is deployed without anyone looking at it first. A change here must therefore work with the programs that already use the container.
 

@@ -27,7 +27,7 @@ jobs:
         with:
           go-version-file: tunnel/go.mod
           cache-dependency-path: tunnel/go.sum
-      - run: .github/small_update_test.sh
+      - run: .github/small_update_test.sh && .github/bankmcp_changes_test.sh
       - run: docker build -t tunnel tunnel && docker build -t browser browser && docker build -t groceries groceries && docker build -t mitid mitid && docker build -t enable-banking enable-banking
       - run: sudo sysctl net.ipv4.ip_unprivileged_port_start=53 # the test runs a DNS server
       - run: test -z "$(gofmt -l .)" && go vet -tags browser . && go test -race -tags browser .
