@@ -57,6 +57,11 @@ export interface Transaction {
   note?: string;
 }
 
+export interface TransactionPage {
+  transactions: Transaction[];
+  continuation_key?: string | null;
+}
+
 export interface Session {
   session_id: string;
   accounts: AccountResource[];
@@ -129,6 +134,8 @@ async function signJwt(appId: string, sign: Sign, now: number): Promise<string> 
 const amount = z.looseObject({ currency: z.string(), amount: z.string().refine((s) => s.trim() !== "" && Number.isFinite(Number(s))) });
 const bank = z.looseObject({ name: z.string(), country: z.string() });
 const BALANCES = z.looseObject({ balances: z.array(z.looseObject({ balance_amount: amount, balance_type: z.string() })) });
+const TRANSACTION = z.looseObject({ transaction_amount: amount, credit_debit_indicator: z.string(), status: z.string() });
+const TRANSACTIONS = z.looseObject({ transactions: z.array(TRANSACTION), continuation_key: z.string().nullish() });
 const BANKS = z.looseObject({ aspsps: z.array(bank) });
 const AUTH = z.looseObject({ url: z.url({ protocol: /^https$/ }) });
 // One that the bank has closed or blocked can be without a uid, and nothing can be read from it.
@@ -214,6 +221,16 @@ export function enableBanking({ base, appId, sign, psuIp, timeoutMs = 60_000 }: 
     getSession: (sessionId: string) => api<{ status: string }>(STATUS, "GET", `/sessions/${id(sessionId)}`),
 
     getBalances: async (accountUid: string) => (await api<{ balances: Balance[] }>(BALANCES, "GET", `/accounts/${id(accountUid)}/balances`)).balances,
+
+    getTransactionPage: (accountUid: string, opts: { dateFrom: string; dateTo: string; continuationKey?: string }) =>
+      api<TransactionPage>(TRANSACTIONS, "GET", `/accounts/${id(accountUid)}/transactions`, undefined, {
+        date_from: opts.dateFrom,
+        date_to: opts.dateTo,
+        ...(opts.continuationKey && { continuation_key: opts.continuationKey }),
+      }),
+
+    getTransaction: (accountUid: string, transactionId: string) =>
+      api<Transaction>(TRANSACTION, "GET", `/accounts/${id(accountUid)}/transactions/${id(transactionId)}`),
   };
 }
 

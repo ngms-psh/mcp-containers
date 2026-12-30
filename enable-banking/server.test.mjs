@@ -223,7 +223,7 @@ test("what is not asked for in the right way is refused", async () => {
   for (const [name, data] of [["get_balances", {}], ["get_balances", { account: 1 }], ["get_balances", { account: "u1", more: 1 }], ["list_accounts", { include_balances: "yes" }], ["get_balances", { account: "x".repeat(20_000) }], ["get_balances", null]]) {
     assert.deepEqual(await call(name, data), { status: 400, data: { error: "invalid_input" } }, JSON.stringify(data)?.slice(0, 50));
   }
-  for (const name of ["", "constructor", "get_transactions", "list_accounts/more"]) assert.equal((await call(name)).status, 404, name);
+  for (const name of ["", "constructor", "attest_account", "list_accounts/more"]) assert.equal((await call(name)).status, 404, name);
   assert.equal((await call("list_accounts", {}, "GET")).status, 404);
 });
 
@@ -489,4 +489,104 @@ test("an app that Enable Banking does not know is told apart from a bank that re
   const { call, bank } = await start({ connected: false });
   bank.replies["GET /aspsps"] = [401, { error: "UNAUTHORIZED" }];
   assert.deepEqual(await call("list_banks", { country: "DK" }), { status: 409, data: { error: "app_refused" } });
+});
+
+const ids = ({ data }) => data.transactions.map((t) => t.id);
+const date = (back) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
+
+test("the transactions of the last month, newest first, with what is pending apart", async () => {
+  const { call, bank } = await start();
+  const answer = await call("get_transactions", { account: "Lønkonto" });
+  const { count, total_in, total_out, pending, complete, currency, from, to, transactions } = answer.data;
+  assert.deepEqual([answer.status, count, total_in, total_out, currency, complete], [200, 5, 8000, -535.5, "DKK", true]);
+  assert.deepEqual(pending, { count: 1, total_in: 0, total_out: -45.5 });
+  assert.deepEqual([from, to], [date(30), date(0)]);
+  assert.deepEqual(ids(answer).slice(0, 3), ["p1", "r1", "r2"]);
+  const [, insurance, pension] = transactions;
+  assert.deepEqual([insurance.counterparty, insurance.amount, insurance.transaction_type], ["Bilforsikring A/S", -450, "Betalingsservice"]);
+  assert.equal(pension.transaction_type, "PMNT-RCDT");
+  assert.deepEqual(bank.asked[0].query, { date_from: date(30), date_to: date(0) });
+  assert.equal(bank.asked[0].headers["psu-ip-address"], "192.0.2.7");
+});
+
+test("more pages are read, and it says when not all of it came", async () => {
+  const { call, bank } = await start();
+  const [all] = [(await call("get_transactions", { account: "u1", include_raw: true })).data.raw];
+  let page = 0;
+  bank.replies["GET /accounts/u1/transactions"] = () => [200, { transactions: [all[page++]], continuation_key: page < 3 ? `k${page}` : undefined }];
+  bank.asked.length = 0;
+  const some = (await call("get_transactions", { account: "u1", max_pages: 2, refresh: true })).data;
+  assert.deepEqual([some.count, some.complete, some.continuation], [2, false, "k2"]);
+  assert.equal(bank.asked[1].query.continuation_key, "k1");
+  const rest = (await call("get_transactions", { account: "u1", continuation: "k2" })).data;
+  assert.deepEqual([rest.count, rest.complete, rest.continuation], [1, false, undefined]);
+  page = 0;
+  assert.equal((await call("get_transactions", { account: "u1", refresh: true })).data.complete, true);
+});
+
+test("a search finds a part of a word, a whole number or an amount, in every account", async () => {
+  const { call } = await start();
+  const search = async (given) => ids(await call("search_transactions", given));
+  assert.deepEqual(await search({ query: "forsikring" }), ["r1"]);
+  assert.deepEqual(await search({ query: "1044" }), ["r1"]);
+  assert.deepEqual(await search({ query: "104" }), []);
+  assert.deepEqual(await search({ min_amount: 450, max_amount: 450 }), ["r1"]);
+  assert.deepEqual(await search({ query: "a", min_amount: 1000 }), ["r2", "r3"]);
+  assert.deepEqual(await search({ query: "erna" }), ["s1"]);
+  assert.deepEqual(await search({ query: "erna", accounts: ["Lønkonto"] }), []);
+  const { data } = await call("search_transactions", { query: "kiosken" });
+  assert.deepEqual([data.count, data.totals, data.complete, data.checked.length], [2, { DKK: -40 }, true, 2]);
+  assert.notEqual(data.transactions[0].id, data.transactions[1].id);
+  assert.equal((await call("search_transactions", { query: " " })).data.error, "invalid_input");
+});
+
+test("a search goes on without an account that can't be read, and says so", async () => {
+  const { call, bank, log } = await start();
+  bank.replies["GET /accounts/u2/transactions"] = [500, "Erna Eksempel"];
+  const { data } = await call("search_transactions", { query: "forsikring" });
+  assert.deepEqual([ids({ data }), data.complete, data.checked[1].error], [["r1"], false, "bank_unavailable"]);
+  assert.ok(log.some((line) => JSON.parse(line).error === "bank_unavailable"));
+  bank.replies["GET /accounts/u1/transactions"] = [429, {}];
+  assert.equal((await call("search_transactions", { query: "forsikring", refresh: true })).status, 429);
+});
+
+test("everything about one transaction, from the bank when it has more", async () => {
+  const { call, bank } = await start();
+  assert.equal((await call("get_transaction", { account: "u1", id: "r1" })).data.error, "unknown_transaction");
+  await call("search_transactions", { query: "forsikring" });
+  const plain = (await call("get_transaction", { account: "u1", id: "r1" })).data;
+  assert.deepEqual([plain.amount, plain.details.remittance_information], [-450, ["Police 1044"]]);
+  bank.replies["GET /accounts/u1/transactions/t1"] = [200, { ...plain.details, reference_number: "RF07", note: null }];
+  const more = (await call("get_transaction", { account: "u1", id: "r1" })).data;
+  assert.deepEqual([more.details.reference_number, "note" in more.details], ["RF07", false]);
+  bank.asked.length = 0;
+  assert.equal((await call("get_transaction", { account: "u1", id: "r2" })).data.amount, 8000);
+  assert.equal(bank.asked.length, 0); // the bank has no more about that one
+});
+
+test("transactions are used again while the app is on, and never saved or logged", async () => {
+  const { call, bank, vault, log, again } = await start();
+  const first = (await call("get_transactions", { account: "u1" })).data;
+  assert.deepEqual((await call("get_transactions", { account: "u1" })).data, first);
+  assert.equal(bank.asked.length, 1);
+  await call("get_transactions", { account: "u1", refresh: true });
+  assert.equal(bank.asked.length, 2);
+  await call("search_transactions", { query: "forsikring" });
+  assert.ok(!/forsikring|Kiosken|450/i.test(vault.saved + log.join()));
+  await call("disconnect");
+  assert.equal((await call("get_transaction", { account: "u1", id: "r1" })).data.error, "not_connected");
+  await again();
+});
+
+test("transactions the bank sends in another way than agreed are not told", async () => {
+  const { call, bank } = await start();
+  bank.replies["GET /accounts/u1/transactions"] = [200, { transactions: [{ transaction_amount: { currency: "DKK", amount: "NaN" }, credit_debit_indicator: "DBIT", status: "BOOK" }] }];
+  assert.equal((await call("get_transactions", { account: "u1" })).data.error, "bank_unavailable");
+});
+
+test("a period the bank does not have is told apart from a bank that does not answer", async () => {
+  const { call, bank } = await start();
+  bank.replies["GET /accounts/u1/transactions"] = [422, { error: "WRONG_TRANSACTIONS_PERIOD" }];
+  assert.equal((await call("get_transactions", { account: "u1", from: "2010-01-01" })).data.error, "wrong_period");
+  assert.equal(bank.asked.length, 1);
 });

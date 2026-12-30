@@ -9,7 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=browser /app/front/access.mjs ./
 COPY bankmcp ./bankmcp
-COPY server.mjs vault.mjs LICENSE.bankmcp ./
+COPY server.mjs transactions.mjs refused.mjs vault.mjs LICENSE.bankmcp ./
 USER node
 EXPOSE 8080
 CMD ["node", "server.mjs"]
