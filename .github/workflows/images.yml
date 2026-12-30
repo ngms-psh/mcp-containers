@@ -19,9 +19,6 @@ jobs:
   images:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write # only used on main, below
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -48,25 +45,56 @@ jobs:
           docker run -d --name mitid -p 8081:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLERS='{"x": ["login"]}' mitid
           curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8081/health
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8081/login)" = 401
-      - name: Publish
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          TOKEN: ${{ github.token }}
+      - name: Save what was tested
+        if: github.ref == 'refs/heads/main'
+        run: docker save tunnel browser groceries mitid | zstd -T0 -q -o images.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: images
+          path: images.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  # On its own, so nothing that is being tested has a token that can publish.
+  publish:
+    needs: images
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: images
+      - env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          zstd -dc images.tar.zst | docker load --quiet
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          # An old run that is started again must not move the tag main back.
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
           for image in tunnel browser groceries mitid; do
-            name="ghcr.io/$GITHUB_REPOSITORY/$image:$GITHUB_SHA"
-            docker tag "$image" "$name"
-            docker push --quiet "$name"
-            docker tag "$image" "${name%:*}:main"
-            docker push --quiet "${name%:*}:main"
-            docker inspect --format '{{index .RepoDigests 0}}' "$name" | tee -a "$GITHUB_STEP_SUMMARY"
+            name="ghcr.io/$GITHUB_REPOSITORY/$image"
+            docker tag "$image" "$name:$GITHUB_SHA"
+            docker push --quiet "$name:$GITHUB_SHA"
+            docker inspect --format '{{index .RepoDigests 0}}' "$name:$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$newest" = "$GITHUB_SHA" ]; then
+              docker tag "$image" "$name:main"
+              docker push --quiet "$name:main"
+            fi
           done
 
-  # Never runs code from the pull request: the script comes from main.
+  # Runs no code from the pull request and no actions: the script comes from main. An update of an
+  # action would change this file, so those are left out before the job starts.
   merge:
     needs: images
-    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >-
+      github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      !startsWith(github.event.pull_request.head.ref, 'dependabot/github_actions/')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -74,10 +102,6 @@ jobs:
       pull-requests: write
       actions: write # a merge by this token does not start the build on main
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: main
-          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
@@ -85,7 +109,9 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           TESTED: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "$(.github/small_update.sh "$BRANCH" "$TITLE")" != yes ]; then
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/small_update.sh?ref=main" \
+            --header "Accept: application/vnd.github.raw" > small_update.sh
+          if [ "$(bash small_update.sh "$BRANCH" "$TITLE")" != yes ]; then
             echo "Not a small update, so it waits for a person." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
