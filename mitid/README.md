@@ -9,20 +9,24 @@ The person gives the code from the code display while the login waits. The user 
 - **At most two codes and one password.** Three wrong codes in a row lock a code display for a while.
 - **It never works around MitID.** If MitID wants a QR code, refuses the browser or shows a page we do not know, the login stops.
 - **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. No pictures are taken.
+- **It checks who calls.** `access.mjs` checks the signature, issuer, audience, tenant and time of the token from Entra ID, and what that identity may do. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
 
-It has no login of its own, so the app must have one in front. Keep it to one container, because it holds one login at a time.
+Keep it to one container, because it holds one login at a time.
 
 ## Settings
 
 | Variable | |
 | --- | --- |
 | `VAULT_URL` | The Azure Key Vault with the secret `mitid`: `{"user": "...", "password": "..."}`. It is read for each login with the container app's managed identity |
+| `TENANT_ID` | The Entra ID tenant that callers come from |
+| `CLIENT_ID` | The app registration of this container. It must use version 2 tokens |
+| `CALLERS` | What each identity may do, by its object ID: `{"<object id>": ["login", "check"]}`. Everyone else gets `403` |
 | `TUNNEL` | The address of the tunnel. `http://127.0.0.1:3128` if not set |
 | `CHECK` | Where the tunnel tests its WireGuard file. `http://127.0.0.1:8081/check` if not set |
 
 ## Use
 
-It answers on port 8080, and at `/health`.
+It answers on port 8080, and at `/health`, which needs no token. `/check` needs `check`, and the rest needs `login`.
 
 | | |
 | --- | --- |

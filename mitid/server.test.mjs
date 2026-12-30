@@ -32,7 +32,7 @@ async function start(options = {}) {
     return { ok: false, reason: last };
   };
   const credentials = async () => ({ user: USER, password: PASSWORD });
-  const url = await listen(createServer({ run, credentials, log: (line) => log.push(line), ...options }));
+  const url = await listen(createServer({ may: async () => 200, run, credentials, log: (line) => log.push(line), ...options }));
   const call = async (method, path, data) => {
     const answer = await fetch(url + path, { method, body: data && JSON.stringify(data) });
     const text = await answer.text();
@@ -89,6 +89,21 @@ test("no other services, addresses or logins", async () => {
   assert.equal(runs.length, 0);
 });
 
+test("nothing but /health answers without access", async () => {
+  const asked = [];
+  let answer = 403;
+  const may = async (_request, what) => (asked.push(what), answer);
+  const { call, runs } = await start({ may, check: "http://127.0.0.1:1/check" });
+  const id = "0f0e0d0c-1111-4222-8333-444455556666";
+  const all = [["POST", "/login"], ["GET", `/login/${id}`], ["DELETE", `/login/${id}`], ["POST", `/login/${id}/code`], ["GET", "/x"], ["GET", "/health?x"], ["POST", "/check"]]; // prettier-ignore
+  for (answer of [401, 403]) for (const [method, path] of all) assert.equal((await call(method, path)).status, answer);
+  assert.deepEqual(asked.slice(0, 7), ["login", "login", "login", "login", "login", "login", "check"]);
+  assert.equal((await call("GET", "/health")).status, 200);
+  const broken = await start({ may: () => Promise.reject(new Error("no keys")) });
+  assert.equal((await broken.call("POST", "/login", { service: "sundhed" })).status, 503);
+  assert.equal(runs.length + broken.runs.length, 0);
+});
+
 test("a new login stops the one before", async () => {
   const { call, until, log } = await start();
   const one = await call("POST", "/login", { service: "sundhed" });
@@ -138,7 +153,7 @@ test("the user ID and password come from the key vault with the app's own identi
   const read = keyVault(`${vault}/`, { IDENTITY_ENDPOINT: `${vault}/token`, IDENTITY_HEADER: "h" });
   value = JSON.stringify({ user: USER, password: PASSWORD });
   assert.deepEqual(await read(), { user: USER, password: PASSWORD });
-  value = "slettet";
+  value = "deleted";
   assert.equal(await read(), null);
   status = 404;
   assert.equal(await read(), null);
