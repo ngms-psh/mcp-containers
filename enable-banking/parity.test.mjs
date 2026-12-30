@@ -58,7 +58,7 @@ for (const [name, balances] of Object.entries(CASES)) {
   test(`balances: ${name}`, async () => {
     bank.replies["GET /accounts/u1/balances"] = [200, { balances }];
     for (const [tool, args] of [["get_balances", { account: "u1" }], ["get_balances", { account: "Opsparing" }], ["list_accounts", { include_balances: true }]]) {
-      const [expected, got] = [await theirs(tool, args), await ours(tool, args)];
+      const [expected, got] = [await theirs(tool, args), await ours(tool, { ...args, refresh: true })];
       assert.ok(expected.uid || expected.accounts.length === 2);
       assert.partialDeepStrictEqual(got, expected);
     }

@@ -2,9 +2,9 @@
 
 Reads a person's bank accounts through [Enable Banking](https://enablebanking.com), over HTTP. It can only read. It is not an MCP server: our own program calls it, and gives the answers to the language model.
 
-- **It only asks when it is asked.** Nothing is fetched in the background, and balances are read at the bank for each call. Every request tells the bank that the person is there, with `PSU_IP` as their address.
+- **It only asks when it is asked.** Nothing is fetched in the background, and a balance is only used again while the app is on. `fetched_at` says when it was read, and `"refresh": true` reads it again. Every request tells the bank that the person is there, with `PSU_IP` as their address.
 - **Nobody can read the private key.** It is a key in the app's own Azure Key Vault, which signs what Enable Banking needs. The app may use it, but not read it.
-- **Balances are never saved.** The key vault has the consent, the accounts and their labels in one secret. The log has the name of the call, how it went and how long it took.
+- **Balances are never saved.** They are only in memory, and are forgotten when the app turns off or the consent ends. The key vault has the consent, the accounts and their labels in one secret. The log has the name of the call, how it went and how long it took.
 - **It checks who calls.** [`access.mjs`](../browser/access.mjs) checks the token from Entra ID, and `CALLERS` has a list for each identity. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
 
 Keep it to one container, because it alone writes the secret.
@@ -28,8 +28,8 @@ Each call is a `POST` to port 8080 with JSON. `/health` needs no token.
 
 | | |
 | --- | --- |
-| `/list_accounts` | `{"include_balances": true}`. An account that can't be read has `balance_error` instead |
-| `/get_balances` | `{"account": "savings"}`. The label, name, number or `uid`. `booked` is what is on the account, and `available` can have credit in it |
+| `/list_accounts` | `{"include_balances": true}`, and `"refresh": true` for new numbers. An account that can't be read has `balance_error` instead |
+| `/get_balances` | `{"account": "savings"}`, and `"refresh": true` for new numbers. The label, name, number or `uid`. `booked` is what is on the account, and `available` can have credit in it |
 | `/set_account_label` | `{"account": "u1", "label": "savings"}`. The label can be used instead of the `uid`. An empty one removes it |
 | `/get_app` | The public key to make an app at Enable Banking with, the redirect URL to give it, and its `app_id` when that has been saved |
 | `/set_app` | `{"app_id": "..."}`, from Enable Banking. It can't be changed while a bank is connected |

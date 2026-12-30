@@ -28,6 +28,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
   let reading; // the same read for everyone who asks before it is there
   let turn = Promise.resolve();
   let bank; // the client for the app in `state`
+  const readBefore = new Map(); // balances by account, only in memory, so they are gone when the app turns off
   let disconnects = 0; // so a login that finishes after one is not saved
 
   const vault = async (work) => {
@@ -118,8 +119,13 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
     }
   }
 
+  function forget(sessionId) {
+    for (const [uid, { id }] of readBefore) if (id === sessionId) readBefore.delete(uid);
+  }
+
   /** The answer from the bank matters more than whether this is saved. */
   async function mark(sessionId, status) {
+    if (status !== "AUTHORIZED") forget(sessionId);
     if ([undefined, status].includes((await read()).sessions[sessionId]?.status)) return;
     await update((next) => next.sessions[sessionId] && (next.sessions[sessionId].status = status)).catch(() => {});
   }
@@ -146,11 +152,17 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
     }
   }
 
-  async function balances(account) {
+  /** From the bank, or as it was last read while the app has been on. */
+  async function balances(account, refresh) {
     const id = account.session_id;
+    const known = readBefore.get(account.uid);
+    if (known?.id === id && !refresh) return known.found;
     const got = await ask((await read()).sessions[id]?.bank.name, (eb) => eb.getBalances(account.uid), id);
     await mark(id, "AUTHORIZED"); // an answer proves that the consent works
-    return simplifyBalances(got);
+    const found = { ...simplifyBalances(got), fetched_at: new Date().toISOString() };
+    // Not when the consent ended while the bank answered.
+    if ((await read()).accounts[account.uid]?.session_id === id) readBefore.set(account.uid, { id, found });
+    return found;
   }
 
   const country = z.string().regex(/^[a-z]{2}$/i).transform((code) => code.toUpperCase()); // prettier-ignore
@@ -221,6 +233,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       { force: z.boolean().default(false) },
       async ({ force }) => {
         disconnects += 1;
+        readBefore.clear();
         await update((next) => delete next.pending);
         await endReplaced(force);
         for (const session of Object.values((await read()).sessions)) {
@@ -247,15 +260,15 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       },
     ],
     list_accounts: [
-      { include_balances: z.boolean().default(false) },
-      async ({ include_balances }) => {
+      { include_balances: z.boolean().default(false), refresh: z.boolean().default(false) },
+      async ({ include_balances, refresh }) => {
         const { accounts, sessions } = await read();
         const one = async (account) => {
           const described = describeAccount(account, sessions[account.session_id]);
           if (!include_balances) return described;
           try {
-            const { booked, available, reference_date } = await balances(account);
-            return { ...described, booked, available, balance_date: reference_date };
+            const { booked, available, reference_date, fetched_at } = await balances(account, refresh);
+            return { ...described, booked, available, balance_date: reference_date, fetched_at };
           } catch (error) {
             if (!(error instanceof Refused)) throw error;
             log(JSON.stringify({ call: "list_accounts", error: error.answer.error, cause: error.cause }));
@@ -266,10 +279,10 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       },
     ],
     get_balances: [
-      { account: z.string().min(1).max(200) },
-      async ({ account }) => {
+      { account: z.string().min(1).max(200), refresh: z.boolean().default(false) },
+      async ({ account, refresh }) => {
         const found = await find(account);
-        return { account: found.label ?? found.name ?? found.uid, uid: found.uid, ...(await balances(found)) };
+        return { account: found.label ?? found.name ?? found.uid, uid: found.uid, ...(await balances(found, refresh)) };
       },
     ],
     start_consent: [
@@ -310,6 +323,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
             ({ id, bank }) => id !== session.session_id && bank.name === session.aspsp.name && bank.country === session.aspsp.country,
           );
           for (const { id, bank } of old) {
+            forget(id);
             removeSession(next, id);
             (next.replaced ??= []).push({ id, name: bank.name });
           }
