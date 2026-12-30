@@ -1,10 +1,12 @@
-// The calls that read transactions. The two that BankMCP has give the same fields as there, and some more.
+// The calls that read transactions. Those that BankMCP has too give the same fields as there, and some more.
 import { z } from "zod";
 
-import { daysAgo, isoDate, matchesQuery, round2, simplifyTransactions } from "./bankmcp/data.ts";
+import { daysAgo, findOwnTransfers, isoDate, matchesQuery, round2, simplifyTransactions, totalsByMonth } from "./bankmcp/data.ts";
+import { findRecurring } from "./recurring.mjs";
 import { Refused } from "./refused.mjs";
 
 const MOST_PAGES = 50; // for one account
+const FAR_BACK = 400; // days, so a payment twice a year is there three times
 const PENDING = new Set(["PDNG", "HOLD", "SCHD"]);
 
 const day = z.iso.date().optional();
@@ -69,7 +71,7 @@ export function transactionCalls({ read, find, ask, log }) {
   }
 
   /** Every transaction of the accounts, or of them all. One that can't be read is told about in `checked`. */
-  async function fetchAcross(name, refs, { from, to, refresh }) {
+  async function fetchAcross(name, refs, { from, otherwise, to, refresh }) {
     const accounts = refs?.length ? await Promise.all(refs.map(find)) : Object.values((await read()).accounts);
     if (!accounts.length) throw new Refused(409, "not_connected");
     const unique = [...new Map(accounts.map((a) => [a.uid, a])).values()];
@@ -77,8 +79,13 @@ export function transactionCalls({ read, find, ask, log }) {
     const all = await Promise.all(
       unique.map(async (one) => {
         const about = { account: nameOf(one), uid: one.uid, from, to };
+        const look = () => fetchPages(one, { from: about.from, to, most: MOST_PAGES, refresh });
         try {
-          const got = await fetchPages(one, { from, to, most: MOST_PAGES, refresh });
+          const got = await look().catch((error) => {
+            if (!otherwise || error.answer?.error !== "wrong_period") throw error;
+            about.from = otherwise;
+            return look();
+          });
           const checked = { ...about, transactions: got.transactions.length, complete: !got.next, fetched_at: got.fetched_at };
           return { checked, transactions: got.transactions.map((t) => ({ ...t, account_uid: one.uid })) };
         } catch (error) {
@@ -91,6 +98,12 @@ export function transactionCalls({ read, find, ask, log }) {
     );
     if (all.every((one) => one.checked.error)) throw failed;
     return { transactions: all.flatMap((one) => one.transactions), checked: all.map((one) => one.checked) };
+  }
+
+  /** Both sides of the transfers between the person's own accounts. */
+  async function ownTransfers(transactions) {
+    const own = Object.values((await read()).accounts).flatMap((a) => [a.iban, a.other_id].filter(Boolean));
+    return findOwnTransfers(transactions, own);
   }
 
   const calls = {
@@ -141,7 +154,43 @@ export function transactionCalls({ read, find, ask, log }) {
         return { query, count: matches.length, totals: totals(matches), pending: { count: pending.length, totals: totals(pending) }, complete: checked.every((one) => one.complete), checked, transactions: matches };
       },
     ],
-    // Everything the bank says about one of those that the other two have given.
+    monthly_summary: [
+      { accounts: z.array(account).max(100).optional(), from: day, to: day, refresh },
+      async ({ accounts, from = daysAgo(90), to = isoDate(), refresh }) => {
+        const { transactions, checked } = await fetchAcross("monthly_summary", accounts, { from, to, refresh });
+        const transfers = await ownTransfers(transactions);
+        const moved = [...transfers].filter((t) => t.amount < 0).map((t) => ({ ...t, amount: -t.amount }));
+        return {
+          months: totalsByMonth(transactions, transfers),
+          pending: totalsByMonth(transactions.filter((t) => PENDING.has(t.status)), transfers), // in the months too
+          transfers_excluded: { transactions: transfers.size, amount_moved: totals(moved) },
+          complete: checked.every((one) => one.complete),
+          checked,
+        };
+      },
+    ],
+    list_recurring_payments: [
+      { accounts: z.array(account).max(100).optional(), refresh },
+      async ({ accounts, refresh }) => {
+        const { transactions, checked } = await fetchAcross("list_recurring_payments", accounts, {
+          from: daysAgo(FAR_BACK),
+          otherwise: daysAgo(90), // many banks go no further back
+          to: isoDate(),
+          refresh,
+        });
+        const transfers = await ownTransfers(transactions);
+        const payments = findRecurring(transactions.filter((t) => t.amount < 0 && !transfers.has(t)), isoDate());
+        const names = new Map(checked.map((one) => [one.uid, one.account]));
+        return {
+          count: payments.length,
+          per_month: totals(payments.map((one) => ({ currency: one.currency, amount: one.per_month }))),
+          complete: checked.every((one) => one.complete),
+          checked,
+          recurring: payments.map((one) => ({ account: names.get(one.account_uid), ...one })),
+        };
+      },
+    ],
+    // Everything the bank says about a transaction that get_transactions or search_transactions has given.
     get_transaction: [
       { account, id: z.string().min(1).max(500) },
       async ({ account, id }) => {

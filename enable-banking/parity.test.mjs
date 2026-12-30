@@ -84,3 +84,11 @@ test("a search for whole words", async () => {
     assert.partialDeepStrictEqual(await ours("search_transactions", args), await theirs("search_transactions", args));
   }
 });
+
+test("money in and out by month, without transfers between own accounts", async () => {
+  for (const args of [{}, { accounts: ["Opsparing"] }, { from: "2026-01-01", to: "2027-01-01" }]) {
+    const expected = await theirs("monthly_summary", args);
+    assert.ok(expected.months.length || args.accounts);
+    assert.partialDeepStrictEqual(await ours("monthly_summary", args), expected);
+  }
+});
