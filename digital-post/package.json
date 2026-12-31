@@ -6,7 +6,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "cheerio": "1.2.0",
     "digitalpost-mcp": "https://codeload.github.com/kjaerhusm/digitalpost-mcp/tar.gz/49b05ae33c237f9ed3cd3029cb4846e4a58ecf87",
     "esbuild": "0.28.2",
