@@ -53,7 +53,7 @@ An answer with `sources` has one for each. When one of them fails, it has an `er
 
 ## digitalpost-mcp
 
-`digitalpost-mcp` has code from [digitalpost-mcp](https://github.com/kjaerhusm/digitalpost-mcp), commit `49b05ae`, and the top of each file says what we have changed. `parity.test.mjs` asks the same made-up services through digitalpost-mcp itself and through this, and every field must be the same here. Mailboxes of companies are left out, `readOnly` and `note` are for each source, and in e-Boks `type` and `parentId` of a folder are called `folderType` and `parentFolderId`, as in Digital Post. digitalpost-mcp is only installed for that test and is not in the image. Read what has changed before taking a new version.
+`digitalpost-mcp` has code from [digitalpost-mcp](https://github.com/kjaerhusm/digitalpost-mcp), commit `49b05ae`, and the top of each file says what we have changed. `parity.test.mjs` asks the same made-up services through digitalpost-mcp itself and through this, and every field must be the same here. Mailboxes of companies are left out, `readOnly` and `note` are for each source, and in e-Boks `type` and `parentId` of a folder are called `folderType` and `parentFolderId`, as in Digital Post. digitalpost-mcp is only installed for that test and is not in the image. Once a week `.github/upstream_changes.sh` looks for new commits in it and makes an issue if its code has changed, but not for its login with MitID, which we don't use. Read what has changed before taking a new version.
 
 ## Tests
 

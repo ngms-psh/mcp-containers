@@ -1,0 +1,30 @@
+# Makes an issue when BankMCP or digitalpost-mcp, which we have code from, has new code.
+name: New code upstream
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: upstream
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: .github/upstream_changes.sh enable-banking
+      - run: .github/upstream_changes.sh digital-post
+        if: ${{ !cancelled() }} # also when the first went wrong

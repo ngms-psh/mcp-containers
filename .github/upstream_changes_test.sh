@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A made-up BankMCP, npm and GitHub.
+# A made-up BankMCP, digitalpost-mcp, npm and GitHub.
 set -euo pipefail
 cd "$(dirname "$0")"
 work="$(mktemp -d)"
@@ -26,7 +26,7 @@ chmod +x "$work/bin/npm" "$work/bin/gh"
 
 run() {
   rm -f "$SENT"
-  UPSTREAM="file://$UPSTREAM" ./bankmcp_changes.sh >/dev/null # as from GitHub
+  UPSTREAM="file://$UPSTREAM" ./upstream_changes.sh "${1:-enable-banking}" >/dev/null # as from GitHub
 }
 newest() { git -C "$UPSTREAM" rev-parse --short=12 HEAD; }
 sent() { grep -qF -- "$1" "$SENT" || { echo "Missing: $1" >&2; cat "$SENT" >&2; exit 1; }; }
@@ -66,5 +66,31 @@ for n in $(seq 60); do commit src/data.ts "fix: $n"; done
 run; sent "and 15 older ones" # with the four from before and the merge
 
 printf '#!/bin/sh\n' >"$work/bin/npm"
-if ./bankmcp_changes.sh 2>/dev/null; then echo "A version without a commit must fail" >&2; exit 1; fi
+if ./upstream_changes.sh enable-banking 2>/dev/null; then echo "A version without a commit must fail" >&2; exit 1; fi
+
+# digitalpost-mcp has its commit in package.json, so it gets a copy of the script with another package.json.
+rm -rf "$UPSTREAM"; : >"$ISSUES"
+mkdir -p "$UPSTREAM"/packages/{digitalpost,mcp-server,mitid}/src "$work"/copy/{.github,digital-post}
+git init --quiet "$UPSTREAM"
+commit packages/mcp-server/src/version.ts "export const VERSION = '1';"
+commit packages/digitalpost/src/api.ts first
+base="$(git -C "$UPSTREAM" rev-parse HEAD)"
+cp upstream_changes.sh "$work/copy/.github"
+echo "{\"devDependencies\": {\"digitalpost-mcp\": \"https://codeload.github.com/x/digitalpost-mcp/tar.gz/$base\"}}" >"$work/copy/digital-post/package.json"
+cd "$work/copy/.github"
+
+run digital-post; nothing "An issue without a change"
+commit README.md "docs: more words"
+commit packages/digitalpost/src/api.test.ts "test: more"
+commit packages/mitid/src/index.ts "feat: a login we do not use"
+commit packages/mcp-server/src/version.ts "export const VERSION = '2';"
+run digital-post; nothing "An issue about something we do not use"
+commit packages/digitalpost/src/api.ts "fix: folders"
+run digital-post
+sent "api repos/x/y/issues -f title=digitalpost-mcp has new code ($(newest))"
+sent "is built on digitalpost-mcp ${base:0:7}."
+sent "fix: folders"
+sent "/compare/$base...$(newest)"
+if grep -qE "more words|test: more|do not use" "$SENT"; then echo "Something we do not use is in the issue" >&2; exit 1; fi
+if ./upstream_changes.sh other 2>/dev/null; then echo "A folder it does not know must fail" >&2; exit 1; fi
 echo ok
