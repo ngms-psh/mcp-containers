@@ -9,6 +9,7 @@ Container images for MCP servers that we host ourselves, and for what they need 
 | [`groceries`](groceries) | Searches in Danish grocery stores and fills the cart |
 | [`mitid`](mitid) | Logs a person in with MitID and a code display |
 | [`enable-banking`](enable-banking) | Reads a person's bank accounts |
+| [`digital-post`](digital-post) | Reads a person's mail in Digital Post and e-Boks |
 
 ## Layout
 
@@ -21,7 +22,7 @@ Each server has its own folder with:
 
 ## Updates
 
-Dependabot looks for new versions once a week. An npm package must be seven days old first, unless the update fixes a vulnerability. When the tests pass, small updates are merged and published automatically (`.github/small_update.sh`). Larger ones, and new versions of GitHub Actions and `handle-mcp`, wait for a person. BankMCP is not looked for. Instead, `.github/bankmcp_changes.sh` makes an issue when its code has changed, see [`enable-banking`](enable-banking).
+Dependabot looks for new versions once a week. An npm package must be seven days old first, unless the update fixes a vulnerability. When the tests pass, small updates are merged and published automatically (`.github/small_update.sh`). Larger ones, and new versions of GitHub Actions and `handle-mcp`, wait for a person. BankMCP and digitalpost-mcp are not looked for. `.github/bankmcp_changes.sh` makes an issue when the code of BankMCP has changed, see [`enable-banking`](enable-banking).
 
 The tag `main` is always the newest image that passed, and it is deployed without anyone looking at it first. A change here must therefore work with the programs that already use the container.
 
