@@ -2,7 +2,7 @@
 //
 // The page is read before every step. If it is not what we expect, the login stops, and it never
 // tries to get around MitID. What the page says and what the browser reports as errors can hold
-// what was typed, so neither leaves this file: only a reason, a step and MitID's own words do.
+// what was typed, so neither leaves this file: only a reason, a step, the host and MitID's own words do.
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
 
@@ -74,6 +74,7 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
     ).newPage();
     page.setDefaultTimeout(5_000);
     await steps({ page, service, credentials, askForCode, handOver, tries, signal, waitMs, stuckMs, report, time });
+    delete report.host; // only said when it stops
     return { ok: true, ...report };
   } catch (error) {
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : "failed";
@@ -88,11 +89,18 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
 async function steps({ page, service, credentials, askForCode, handOver, tries, signal, waitMs, stuckMs, report, time }) {
   const onMitid = () => {
     const url = new URL(page.url());
-    return url.protocol === "https:" && url.hostname === service.mitid;
+    return url.protocol === "https:" && (service.mitid.startsWith(".") ? url.hostname.endsWith(service.mitid) : url.hostname === service.mitid);
+  };
+  const atHome = () => {
+    const { hostname } = new URL(page.url());
+    return service.home ? hostname === service.home : within(hostname, service.allowed) && !onMitid();
   };
   let going = ""; // where the page was last sent
   page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) going = request.url();
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      going = request.url();
+      report.host = new URL(going).hostname; // never the rest of the address
+    }
   });
   const refused = () => page.url().startsWith("chrome-error:") && !within(new URL(going).hostname, service.allowed);
   /** For what MitID itself does. */
@@ -214,7 +222,7 @@ async function steps({ page, service, credentials, askForCode, handOver, tries, 
       await enter(await passwordField(await text()), credentials.password, /godkend|fortsæt/i);
       next = await wait(
         [again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }],
-        () => new URL(page.url()).hostname === service.home && {},
+        () => atHome() && {},
       );
     }
     if (!next.again) break;
