@@ -153,6 +153,7 @@ export function createServer({ may, run, credentials, check, browser, services =
       const { service, keep = false, start, stop } = await body(request);
       if (!Object.hasOwn(services, service ?? "")) return [400];
       if (start !== undefined && !isIn(start, services[service].starts ?? [])) return [400];
+      if (!start && !services[service].start) return [400];
       if (typeof keep !== "boolean" || (keep && !browser)) return [400];
       if (stop !== undefined && (!keep || !isHttps(stop) || isIn(stop, services[service].allowed))) return [400];
       if (refused >= CODE_TRIES && clock() - refusedAt < REFUSED_MS) return [423];

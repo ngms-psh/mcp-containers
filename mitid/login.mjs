@@ -88,7 +88,11 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
 async function steps({ page, service, credentials, askForCode, handOver, tries, signal, waitMs, stuckMs, report, time }) {
   const onMitid = () => {
     const url = new URL(page.url());
-    return url.protocol === "https:" && url.hostname === service.mitid;
+    return url.protocol === "https:" && within(url.hostname, [service.mitid]);
+  };
+  const atHome = () => {
+    const { hostname } = new URL(page.url());
+    return service.home ? hostname === service.home : within(hostname, service.allowed) && !onMitid();
   };
   let going = ""; // where the page was last sent
   page.on("request", (request) => {
@@ -117,6 +121,7 @@ async function steps({ page, service, credentials, askForCode, handOver, tries, 
       return stuck && Date.now() - stuck.since > stuckMs;
     }, waitMs); // prettier-ignore
     if (found) return found;
+    report.host = new URL(refused() ? going : page.url()).hostname; // never the rest of the address
     if (refused()) throw new Stop("wrong_address");
     if (onMitid() && !service.named.test(await text())) throw new Stop("wrong_service");
     throw new Stop(stuck?.reason ?? "changed");
@@ -214,7 +219,7 @@ async function steps({ page, service, credentials, askForCode, handOver, tries, 
       await enter(await passwordField(await text()), credentials.password, /godkend|fortsæt/i);
       next = await wait(
         [again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }],
-        () => new URL(page.url()).hostname === service.home && {},
+        () => atHome() && {},
       );
     }
     if (!next.again) break;

@@ -1,6 +1,6 @@
 # mitid
 
-Logs a person in with MitID and a code display, in our own [browser](../browser), on the sites in `services.mjs`. For now that is only sundhed.dk. All of the browser's traffic goes through the [tunnel](../tunnel) in the same app.
+Logs a person in with MitID and a code display, in our own [browser](../browser), on the sites in `services.mjs`. For now that is sundhed.dk and Nordea, where only the way to MitID has a recipe and the pages have not been seen yet. All of the browser's traffic goes through the [tunnel](../tunnel) in the same app.
 
 The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. It then either logs off again and tells whether it worked, or hands the open login over to the [browser](../browser), which can go on with it.
 
@@ -9,7 +9,7 @@ The person gives the code from the code display while the login waits. The user 
 - **At most two codes and one password.** Three wrong codes in a row lock a code display for a while.
 - **It never works around MitID.** If MitID wants a QR code, refuses the browser or shows a page we do not know, the login stops.
 - **An open login goes to one place, once.** Only the app at `BROWSER_URL` gets it. The caller gets an ID, never the login itself, and it is only in memory. The user ID, the password and the code are not in it. If it can't be handed over, it is logged off.
-- **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. No pictures are taken.
+- **What was typed is never written down.** The log and the answers have the reason, the step, the host where it stopped, the time and MitID's own words, but nothing else from the page. No pictures are taken.
 - **It checks who calls.** [`access.mjs`](../browser/access.mjs) checks the signature, issuer, audience, tenant and time of the token from Entra ID, and what that identity may do. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
 
 Keep it to one container, because it holds one login at a time.
@@ -34,7 +34,7 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 | --- | --- |
 | `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after 3 in a minute or 30 in an hour, and `423` for ten minutes after two refused codes in a row, also when they were in different logins, because three lock the MitID for a while. The counts are in memory, so they start over with the container |
 | ...with `"keep": true` | Hands the open login over instead of logging off. `stop` is an address, outside the site's own, where the site sends the person when all is done. The browser stops there and tells the address |
-| ...with `start` | Another first address, for a site that gives a new one each time. Its host must be in `starts` in `services.mjs` |
+| ...with `start` | Another first address, for a site that gives a new one each time. Its host must be in `starts` in `services.mjs`, and a site without an address of its own can't do without it |
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
 | `POST /login/{id}/code` | `{"code": "123456"}`, when `state` is `code` |
 | `DELETE /login/{id}` | Stops it, also when it has been handed over |

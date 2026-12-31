@@ -1,6 +1,7 @@
 // The sites a person can log in to. The addresses are fixed here, and nobody who calls can add one.
 // Can be left out: `before`, the buttons before MitID, each clicked once. `check`, a path on `home` that tells whether
 // the person is logged in, without which it is enough to be back on `home`. `logOff`, what the button says.
+// `home`, without which any allowed address that is not MitID's will do. `start`, when `starts` is there.
 // `starts` has the hosts where a caller may choose the first address, for a site that gives a new one each time.
 export const SERVICES = {
   sundhed: {
@@ -14,5 +15,17 @@ export const SERVICES = {
     home: "www.sundhed.dk",
     check: { path: "/api/login/isloggedin", field: "IsLoggedIn" },
     logOff: ["Log af", "Log ud"],
+  },
+  // The consent for Enable Banking. Only their first page has been seen. The rest is a guess, and
+  // when it is wrong the login stops, and the log has the host where it did.
+  nordea: {
+    starts: ["enablebanking.com"], // each consent has its own address
+    allowed: ["enablebanking.com", "nordea.dk", "nordea.com", "mitid.dk"],
+    mitid: "mitid.dk",
+    named: /hos nordea(?!\w|[.-]\w)/i,
+    before: [
+      'button:text-is("Fortsæt godkendelse")',
+      ':is(button, a, [role="button"], [role="link"]):text-is("MitID") >> nth=0',
+    ],
   },
 };

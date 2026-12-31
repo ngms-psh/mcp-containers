@@ -174,6 +174,47 @@ test("the page can't go around the tunnel", async () => {
   }
 });
 
+/** Nordea as we think it is, behind Enable Banking. Nobody has seen the real pages yet. */
+function nordea() {
+  site.service = "Nordea";
+  const { user, code, password } = site.parts;
+  Object.assign(site.pages, {
+    "tilisy.enablebanking.com/ais/start": () => "<button>Afbryd</button><button onclick=\"location='https://login.nordea.dk/'\">Fortsæt godkendelse</button>",
+    "login.nordea.dk/": () => "<h1>Log på</h1><a href=/app>Nordea ID-app</a><a href=https://nordea.mitid.dk/>MitID</a>",
+    "nordea.mitid.dk/": () => user(""),
+    "nordea.mitid.dk/user": () => code(""),
+    "nordea.mitid.dk/code": () => password(""),
+    "nordea.mitid.dk/password": () => ({ to: "https://consent.nordea.com/accounts" }),
+    "consent.nordea.com/accounts": () => "<h1>Vælg konti</h1>",
+  });
+  return { ...SERVICES.nordea, start: "https://tilisy.enablebanking.com/ais/start?sessionid=1" };
+}
+
+test("Nordea: on from Enable Banking, MitID is chosen, and it ends at the bank", async () => {
+  let open;
+  const result = await login([CODE], { service: nordea(), handOver: async (login) => ((open = login), "id") });
+  assert.deepEqual([result.ok, result.held], [true, "id"]);
+  assert.equal(open.address, "https://consent.nordea.com/accounts");
+  assert.deepEqual(site.typed.map(([host, name]) => [host, name]), [["nordea.mitid.dk", "user"], ["nordea.mitid.dk", "code"], ["nordea.mitid.dk", "password"]]);
+});
+
+test("Nordea: where it stopped is told, without the address, and nothing is typed", async () => {
+  const service = nordea();
+  site.pages["login.nordea.dk/"] = () => "<h1>Noget nyt</h1>";
+  let result = await login([CODE], { service });
+  assert.deepEqual([result.reason, result.host], ["changed", "login.nordea.dk"]);
+  site.pages["login.nordea.dk/"] = () => ({ to: "https://other.example/secret?medicin=1" });
+  result = await login([CODE], { service });
+  assert.deepEqual([result.reason, result.host], ["wrong_address", "other.example"]);
+  for (const name of ["Sundhed.dk", "Nordea.example", "Nordeas"]) {
+    Object.assign(site, { service: name });
+    site.pages["login.nordea.dk/"] = () => ({ to: "https://nordea.mitid.dk/" });
+    result = await login([CODE], { service });
+    assert.equal(result.reason, "wrong_service");
+  }
+  assert.deepEqual(site.typed, []);
+});
+
 test("a QR code stops it", async () => {
   site.pages[`${MITID}/user`] = () => `${site.parts.top()}Åbn MitID app og scan QR-koden`;
   const result = await login();

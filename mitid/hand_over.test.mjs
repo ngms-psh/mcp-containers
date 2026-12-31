@@ -225,4 +225,5 @@ test("another site: its own first address, no button before MitID, and a stop at
     assert.equal((await login({ ...asked, ...wrong })).status, 400, JSON.stringify(wrong));
   }
   assert.equal((await login({ service: "sundhed", start: "https://www.sundhed.dk/" })).status, 400);
+  assert.equal((await login({ service: "bank" })).status, 400); // it has no first address of its own
 });
