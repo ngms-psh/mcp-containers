@@ -9,6 +9,7 @@ Container images for MCP servers that we host ourselves, and for what they need 
 | [`groceries`](groceries) | Searches in Danish grocery stores and fills the cart |
 | [`mitid`](mitid) | Logs a person in with MitID and a code display |
 | [`enable-banking`](enable-banking) | Reads a person's bank accounts |
+| [`digital-post`](digital-post) | Reads a person's mail in Digital Post and e-Boks |
 
 ## Layout
 

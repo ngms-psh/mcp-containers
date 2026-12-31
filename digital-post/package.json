@@ -1,0 +1,18 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "jose": "6.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "cheerio": "1.2.0",
+    "digitalpost-mcp": "https://codeload.github.com/kjaerhusm/digitalpost-mcp/tar.gz/49b05ae33c237f9ed3cd3029cb4846e4a58ecf87",
+    "esbuild": "0.28.2",
+    "hono": "4.13.19",
+    "qrcode": "1.5.4",
+    "tough-cookie": "6.1.0",
+    "unpdf": "2.2.1"
+  }
+}

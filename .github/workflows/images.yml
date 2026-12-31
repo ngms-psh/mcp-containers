@@ -28,7 +28,7 @@ jobs:
           go-version-file: tunnel/go.mod
           cache-dependency-path: tunnel/go.sum
       - run: .github/small_update_test.sh && .github/bankmcp_changes_test.sh
-      - run: docker build -t tunnel tunnel && docker build -t browser browser && docker build -t groceries groceries && docker build -t mitid mitid && docker build -t enable-banking enable-banking
+      - run: docker build -t tunnel tunnel && docker build -t browser browser && docker build -t groceries groceries && docker build -t mitid mitid && docker build -t enable-banking enable-banking && docker build -t digital-post digital-post
       - run: sudo sysctl net.ipv4.ip_unprivileged_port_start=53 # the test runs a DNS server
       - run: test -z "$(gofmt -l .)" && go vet -tags browser . && go test -race -tags browser .
         working-directory: tunnel
@@ -65,9 +65,17 @@ jobs:
             -e VAULT_URL=https://x.example -e REDIRECT_URL=https://x.example -e PSU_IP=192.0.2.7 enable-banking
           curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8083/health
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8083/list_accounts)" = 401
+      - name: Test digital-post
+        run: |
+          docker run --rm -u root -v "$PWD/digital-post:/tests:ro" digital-post \
+            sh -c 'cp -r /tests /tmp/t && cd /tmp/t && npm ci --ignore-scripts && node --test'
+          docker run -d --name digital-post -p 8084:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLERS='{"x": ["list_folders"]}' \
+            -e VAULT_URL=https://x.example -e DIGITAL_POST_CLIENT_SECRET=x -e E_BOKS_CLIENT_SECRET=x digital-post
+          curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8084/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8084/list_folders)" = 401
       - name: Save what was tested
         if: github.ref == 'refs/heads/main'
-        run: docker save tunnel browser groceries mitid enable-banking | zstd -T0 -q -o images.tar.zst
+        run: docker save tunnel browser groceries mitid enable-banking digital-post | zstd -T0 -q -o images.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.ref == 'refs/heads/main'
         with:
@@ -104,7 +112,7 @@ jobs:
             done
             docker push --quiet "$1"
           }
-          for image in tunnel browser groceries mitid enable-banking; do
+          for image in tunnel browser groceries mitid enable-banking digital-post; do
             name="ghcr.io/$GITHUB_REPOSITORY/$image"
             docker tag "$image" "$name:$GITHUB_SHA"
             push "$name:$GITHUB_SHA"
