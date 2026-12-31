@@ -207,7 +207,7 @@ test("Nordea: where it stopped is told, without the address, and nothing is type
   result = await login([CODE], { service });
   assert.deepEqual([result.reason, result.host], ["wrong_address", "other.example"]);
   for (const name of ["Sundhed.dk", "Nordea.example", "Nordeas"]) {
-    Object.assign(site, { service: name });
+    site.service = name;
     site.pages["login.nordea.dk/"] = () => ({ to: "https://nordea.mitid.dk/" });
     result = await login([CODE], { service });
     assert.equal(result.reason, "wrong_service");
