@@ -10,7 +10,7 @@
     "cheerio": "1.2.0",
     "digitalpost-mcp": "https://codeload.github.com/kjaerhusm/digitalpost-mcp/tar.gz/49b05ae33c237f9ed3cd3029cb4846e4a58ecf87",
     "esbuild": "0.28.2",
-    "hono": "4.13.19",
+    "hono": "5.0.5",
     "qrcode": "1.5.4",
     "tough-cookie": "6.1.1",
     "unpdf": "2.2.1"
