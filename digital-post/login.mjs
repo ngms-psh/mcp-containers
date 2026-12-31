@@ -12,7 +12,7 @@ const LOGIN = "digital-post";
 const PASSWORD = "e-boks-password";
 const SKEW = 120_000; // ms. An access token is renewed this long before it ends
 const PENDING = 15 * 60_000; // ms to log in with MitID
-const REFUSALS = 3; // in a row, without a reason we know, before the login counts as lost
+const REFUSALS = 3; // in a row, without any reason, before the login counts as lost
 
 const random = () => randomBytes(32).toString("base64url");
 const tokens = z.object({
@@ -27,7 +27,8 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
   let turn = Promise.resolve();
   let access; // { token, until, from }, where `from` is the refresh token it came with
   let renewing;
-  let ended = 0; // so a login that finishes after it was disconnected is not saved
+  let ended = 0; // disconnects, so what was begun before one is not saved after it
+  let leaving; // while everything is being removed, nothing is read
 
   const vault = async (work) => {
     try {
@@ -38,18 +39,26 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
   };
 
   async function read() {
+    await leaving;
     if (state) return state;
+    const since = ended;
     reading ??= vault(async () => JSON.parse((await store.read(LOGIN)) ?? "{}")).finally(() => (reading = undefined));
     const found = await reading;
+    if (ended !== since) return read(); // what was read has been removed
     return (state ??= found);
   }
 
-  /** One at a time. Nothing is changed here when it can't be saved. */
-  function update(change) {
+  /** One at a time. Nothing is changed here when it can't be saved, unless `anyway`. Then the next save has it. */
+  function update(change, { since = ended, anyway = false } = {}) {
     const work = turn.then(async () => {
       const next = structuredClone(await read());
+      if (ended !== since) throw new Refused(409, "unknown_login", "it was disconnected");
       const result = change(next);
-      await vault(() => save(next));
+      try {
+        await vault(() => save(next));
+      } catch (error) {
+        if (!anyway) throw error;
+      }
       state = next;
       return result;
     });
@@ -83,17 +92,24 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
       const lost = await update((next) => {
         check(next);
         next.login.refusals += 1;
-        return (next.login.lost = ["invalid_grant", "invalid_token"].includes(reason) || next.login.refusals >= REFUSALS);
+        const over = ["invalid_grant", "invalid_token"].includes(reason);
+        return (next.login.lost = over || (!reason && next.login.refusals >= REFUSALS));
       });
       if (lost) throw new Refused(409, "login_required", `renewal answered ${answer.status}`);
+      // Such as when the app is no longer known. A new login does not help.
+      if (reason) throw new Refused(502, "service_changed", `renewal answered ${answer.status}`);
     }
     if (!answer.ok) throw failed(answer, "renewal");
     const found = await parsed(answer, "renewal", tokens.parse);
     const refreshToken = found.refresh_token ?? login.refreshToken;
-    await update((next) => {
-      check(next);
-      Object.assign(next.login, { refreshToken, renewedAt: now(), refusals: 0, lost: false });
-    });
+    // If this can't be saved, it still works until the app turns off, and the old one may not work again.
+    await update(
+      (next) => {
+        check(next);
+        Object.assign(next.login, { refreshToken, renewedAt: now(), refusals: 0, lost: false });
+      },
+      { anyway: true },
+    );
     return keep(found, refreshToken);
   }
 
@@ -110,7 +126,9 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
 
     /** Changes with each login, so nothing from before it is used again. */
     async current() {
-      return (await read()).login?.id;
+      const { login } = await read();
+      if (!login || login.lost) throw new Refused(409, "login_required");
+      return login.id;
     },
 
     async status() {
@@ -139,6 +157,7 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
     },
 
     async finish({ state: given, code }) {
+      const since = ended;
       // Taken before it is used, so it works once, also for two calls at the same time.
       const pending = await update((next) => {
         const { pending } = next;
@@ -146,7 +165,6 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
         delete next.pending;
         return pending;
       });
-      const before = ended;
       const answer = await http.send(codeRequest(code, pending.verifier, secrets), "login");
       if (answer.status >= 400 && answer.status < 500 && answer.status !== 429) {
         throw new Refused(409, "login_failed", `login answered ${answer.status}`);
@@ -154,26 +172,23 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
       if (!answer.ok) throw failed(answer, "login");
       const found = await parsed(answer, "login", tokens.parse);
       if (!found.refresh_token) throw new Refused(502, "service_changed", "login");
-      await update((next) => {
-        if (ended !== before) throw new Refused(409, "unknown_login");
-        next.login = { id: random(), refreshToken: found.refresh_token, renewedAt: now(), refusals: 0, lost: false };
-      });
+      const saved = { id: random(), refreshToken: found.refresh_token, renewedAt: now(), refusals: 0, lost: false };
+      await update((next) => (next.login = saved), { since });
       keep(found, found.refresh_token);
     },
 
     /** Forgets the login, the device and the password, also the earlier versions in the key vault. */
     disconnect() {
       ended += 1;
-      const work = turn.then(async () => {
-        [state, access] = [undefined, undefined]; // read again, for it can go wrong halfway
-        await vault(() => Promise.all([store.remove(LOGIN), store.remove(PASSWORD)]));
-      });
-      turn = work.catch(() => {});
+      const work = turn.then(() => vault(() => Promise.all([store.remove(LOGIN), store.remove(PASSWORD)])));
+      turn = leaving = work.catch(() => {}).then(() => ([state, access] = [undefined, undefined])); // read again, also when it went wrong halfway
       return work;
     },
 
     device: async () => (await read()).device,
-    changeDevice: (device) => update((next) => (next.device = device)),
+    /** `since` is from `disconnects`, when the work that ends here began. */
+    changeDevice: (device, since) => update((next) => (next.device = device), { since }),
+    disconnects: () => ended,
     password: {
       read: () => vault(() => store.read(PASSWORD)),
       save: (password) => vault(() => store.write(PASSWORD, password)),

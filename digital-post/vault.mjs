@@ -7,6 +7,7 @@ export class VaultError extends Error {}
 export function keyVault(vault, env = process.env, waitMs = 1_000) {
   const base = new URL(vault).origin;
   let token = { value: "", until: 0 };
+  const turns = {}; // by name, so two never purge the same secret at once
 
   async function access() {
     if (Date.now() / 1_000 > token.until - 300) {
@@ -33,15 +34,21 @@ export function keyVault(vault, env = process.env, waitMs = 1_000) {
     return answer;
   }
 
-  /** Until then, someone with the right to it can still get a deleted secret back. */
-  async function purge(name) {
+  function inTurn(name, work) {
+    const mine = (turns[name] ?? Promise.resolve()).then(work);
+    turns[name] = mine.catch(() => {});
+    return mine;
+  }
+
+  /** The vault works on a deletion for some seconds. `work` is done when it gives true. */
+  async function until(work) {
     for (let tries = 0; tries < 20; tries += 1) {
-      // Not found or a conflict: the vault is still working on the deletion.
-      if ((await ask("DELETE", `deletedsecrets/${name}`, [404, 409])).ok) return;
+      if (await work()) return;
       await new Promise((again) => setTimeout(again, waitMs));
     }
     throw new VaultError("a secret was deleted, but not purged");
   }
+  const purge = (name) => ask("DELETE", `deletedsecrets/${name}`, [404, 409]);
 
   return {
     /** Null when there is none. */
@@ -49,16 +56,21 @@ export function keyVault(vault, env = process.env, waitMs = 1_000) {
       const answer = await ask("GET", `secrets/${name}`, [404]);
       return answer.ok ? (await answer.json()).value : null;
     },
-    async write(name, value) {
-      const put = (expected) => ask("PUT", `secrets/${name}`, expected, { value });
-      if ((await put([409])).ok) return;
-      await purge(name); // deleted, but the app turned off before it was purged
-      await put([]);
-    },
-    /** With every earlier version of it. */
-    async remove(name) {
-      if ((await ask("DELETE", `secrets/${name}`, [404])).ok) await purge(name);
-      else await ask("DELETE", `deletedsecrets/${name}`, [404, 409]); // left from the last time
-    },
+    write: (name, value) =>
+      inTurn(name, () =>
+        until(async () => {
+          if ((await ask("PUT", `secrets/${name}`, [409], { value })).ok) return true;
+          await purge(name); // deleted, but the app turned off before it was purged
+        }),
+      ),
+    /** With every earlier version of it. Until it is purged, someone with the right to it can get it back. */
+    remove: (name) =>
+      inTurn(name, async () => {
+        const deleted = (await ask("DELETE", `secrets/${name}`, [404])).ok;
+        await until(async () => {
+          const { ok, status } = await purge(name);
+          return ok || (!deleted && status === 404); // when we just deleted it, 404 only means not yet
+        });
+      }),
   };
 }

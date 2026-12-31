@@ -17,13 +17,16 @@ export function digitalPost({ login, http }) {
     return parsed(answer, what, parse);
   }
 
-  /** The person's own. Those of companies, and those that others have shared after it, are left out. */
+  /** Without those of companies. If another person has shared theirs, we can't tell which one is whose. */
   const mailboxes = async () => {
-    const own = (await ask("/mailboxes/?size=100", "mailboxes", toMailboxes)).find((one) => one.ownerType === "CITIZEN");
-    return own ? [own] : [];
+    const own = (await ask("/mailboxes/?size=100", "mailboxes", toMailboxes)).filter((one) => one.ownerType === "CITIZEN");
+    if (own.length > 1) throw new Refused(409, "several_mailboxes");
+    return own;
   };
 
   return {
+    current: login.current,
+    status: login.status,
     about: { readOnly: true, note: "Reading a letter in Digital Post does not mark it as read." },
     mailboxes,
     async folders() {

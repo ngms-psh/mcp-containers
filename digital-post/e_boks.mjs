@@ -15,6 +15,7 @@ export function eBoks({ login, http, secrets, now = Date.now }) {
   let token; // { value, until, from }, where `from` is the login and the device it came with
   let trading;
   let registering;
+  let looked = false; // whether there is a password to use in the key vault
 
   /** A user token works once, so everyone who asks at the same time shares it. */
   async function trade(deviceId, from) {
@@ -44,39 +45,50 @@ export function eBoks({ login, http, secrets, now = Date.now }) {
 
   /** Safe to do again if it stopped halfway: the device is the same, and the password is removed last. */
   async function register(password) {
+    const since = login.disconnects();
     let device = await login.device();
-    if (!device) await login.changeDevice((device = newDevice()));
+    if (!device) await login.changeDevice((device = newDevice()), since);
     const value = await access(device);
     const verified = await http.send(passwordRequest(password, value), "e-Boks password");
     if ([400, 401, 403].includes(verified.status)) {
       await login.password.remove(); // so it is not tried again and again
-      await login.changeDevice({ ...device, refused: true });
+      await login.changeDevice({ ...device, refused: true }, since);
       throw new Refused(409, "password_refused", `e-Boks password answered ${verified.status}`);
     }
     if (!verified.ok) throw failed(verified, "e-Boks password");
     const registered = await http.send(deviceRequest(device, value), "e-Boks device");
     if (!registered.ok) throw failed(registered, "e-Boks device");
-    await login.password.remove();
     device = { id: device.id, privateKey: device.privateKey, activated: true };
-    await login.changeDevice(device);
+    await login.changeDevice(device, since);
+    await login.password.remove();
     return device;
   }
 
-  /** Registers us when it has not been done yet. */
+  /** Registers us when it has not been done yet, or there is a new password. */
   async function ready() {
     await login.access(); // without a login there is nothing to register with
     const device = await login.device();
-    if (device?.activated) return device;
+    if (device?.activated && looked) return device;
     registering ??= (async () => {
       const password = await login.password.read();
-      if (!password) throw new Refused(409, device?.refused ? "password_refused" : "not_set_up");
-      return register(password);
+      if (!password && !device?.activated) throw new Refused(409, device?.refused ? "password_refused" : "not_set_up");
+      const known = password ? await register(password) : device;
+      looked = true;
+      return known;
     })().finally(() => (registering = undefined));
     return registering;
   }
 
+  /** The device we had still works when a new password does not. */
+  const known = () =>
+    ready().catch(async (error) => {
+      const device = await login.device();
+      if (error.answer?.error === "login_required" || !device?.activated) throw error;
+      return device;
+    });
+
   async function ask(path, what, parse) {
-    const device = await ready();
+    const device = await known();
     let answer = await http.get(`${E_BOKS_API}${path}`, await access(device), what);
     if (answer.status === 401) {
       token = undefined;
@@ -90,6 +102,8 @@ export function eBoks({ login, http, secrets, now = Date.now }) {
   const mailboxes = async () => [{ id: "e-boks", ownerType: "CITIZEN", ownerName: await ask("/user/profile", "e-Boks profile", toName) }];
 
   return {
+    current: login.current,
+    status: login.status,
     about: { readOnly: false, note: "e-Boks marks a letter as read when its content is read." },
     ready,
     mailboxes,
@@ -99,8 +113,9 @@ export function eBoks({ login, http, secrets, now = Date.now }) {
     },
     /** Also when we are a device already, for the person can have removed it at e-Boks. */
     async savePassword(password) {
+      await registering?.catch(() => {}); // it removes the password it used, and that must not be this one
       await login.password.save(password);
-      if (await login.device()) await login.changeDevice(undefined);
+      looked = false;
     },
   };
 }

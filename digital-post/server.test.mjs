@@ -88,7 +88,7 @@ test("only the source that is asked for is asked", async () => {
   assert.ok(post.asked.length && post.asked.every((what) => what.includes("digitalpost.dk/")));
 });
 
-test("the status says whose mailbox it is, and leaves out those of companies and others", async () => {
+test("the status says whose mailbox it is, and leaves out those of companies", async () => {
   const { call } = await start();
   const answer = await call("get_status");
   for (const one of answer.data.sources) {
@@ -172,6 +172,15 @@ test("a login that is refused without a reason counts as lost after the third ti
   assert.deepEqual(got, ["service_unavailable", "service_unavailable", "login_required"]);
 });
 
+test("a login that is refused for another reason than being over is not lost", async () => {
+  const { call, post, clock } = await start();
+  clock.now += 30 * MINUTE;
+  post.replies[TOKEN] = [401, { error: "invalid_client" }];
+  for (let n = 0; n < 4; n += 1) assert.equal(errors(await call("list_folders"))["digital-post"], "service_changed");
+  post.replies = {};
+  assert.equal(errors(await call("list_folders"))["digital-post"], undefined);
+});
+
 test("one of them can fail alone", async () => {
   const { call, post, clock } = await start();
   const ask = async () => ((clock.now += 2 * MINUTE), errors(await call("list_folders")));
@@ -197,6 +206,14 @@ test("someone without a mailbox in Digital Post", async () => {
   post.replies[MAILBOXES] = [200, { mailboxes: [] }];
   assert.equal(errors(await call("list_folders"))["digital-post"], "no_mailbox");
   assert.deepEqual(by(await call("get_status"))["digital-post"].mailboxes, []);
+});
+
+test("nobody's mail is shown when it could be another person's", async () => {
+  const { call, post } = await start();
+  const one = { ownerType: "CITIZEN", ownerName: "En Anden" };
+  post.replies[MAILBOXES] = [200, { mailboxes: [{ id: "mb-2", ...one }, { id: "mb-1", ...one }] }];
+  assert.equal(errors(await call("list_folders"))["digital-post"], "several_mailboxes");
+  assert.equal(by(await call("get_status"))["digital-post"].error, "several_mailboxes");
 });
 
 test("a code from the login works once, and only for the login that is going on", async () => {
@@ -260,6 +277,55 @@ test("the password is kept until e-Boks knows the device", async () => {
   assert.deepEqual(Object.values(post.devices), ["rsa"]);
 });
 
+/** The next answer waits until it is let go. Gives when it was asked for, and how to let it go. */
+function hold(post, what, reply) {
+  let go;
+  const free = new Promise((then) => (go = () => then(reply)));
+  const reached = new Promise((there) => (post.replies[what] = () => (delete post.replies[what], there(), free)));
+  return { reached, go };
+}
+
+test("a wrong new password does not take a device that works", async () => {
+  const { call } = await start();
+  assert.deepEqual((await call("save_password", { password: "wrong" })).data, { ok: true, e_boks_registered: true, e_boks_error: "password_refused" });
+  assert.equal(errors(await call("list_folders"))["e-boks"], undefined);
+  assert.deepEqual((await call("connection_status")).data.password_refused, true);
+  assert.deepEqual((await call("save_password", { password: PASSWORD })).data, { ok: true, e_boks_registered: true });
+  assert.deepEqual((await call("connection_status")).data.password_refused, false);
+});
+
+test("a new password brings back a device that was removed at e-Boks", async () => {
+  const { call, post } = await start();
+  post.devices = {};
+  assert.equal(errors(await call("list_folders"))["e-boks"], "service_unavailable");
+  await call("save_password", { password: PASSWORD });
+  assert.equal(errors(await call("list_folders"))["e-boks"], undefined);
+});
+
+test("a right password that is saved while a wrong one is tried is not lost", async () => {
+  const { call, post, logIn } = await start({ connected: false });
+  await logIn();
+  const { reached, go } = hold(post, VERIFY, [403, {}]);
+  const wrong = call("save_password", { password: "wrong" });
+  await reached;
+  const right = call("save_password", { password: PASSWORD });
+  await new Promise((then) => setTimeout(then, 20));
+  go();
+  assert.equal((await wrong).data.e_boks_error, "password_refused");
+  assert.deepEqual((await right).data, { ok: true, e_boks_registered: true });
+});
+
+test("a device that e-Boks knows is not forgotten when the password can't be purged", async () => {
+  const { call, vault, logIn, again } = await start({ connected: false });
+  await call("save_password", { password: PASSWORD });
+  vault.stuck = true;
+  assert.deepEqual((await logIn()).data, { ok: true, e_boks_registered: true, e_boks_error: "key_vault_unavailable" });
+  await again();
+  vault.stuck = false;
+  assert.equal(errors(await call("list_folders"))["e-boks"], undefined);
+  assert.deepEqual(Object.keys(vault.secrets), ["digital-post"]);
+});
+
 test("the web app sees how it is connected, but not whose mail it is", async () => {
   const { call, logIn, clock } = await start({ connected: false });
   const status = async () => (await call("connection_status")).data;
@@ -292,6 +358,73 @@ test("a login that ends after a disconnect is not saved", async () => {
   go();
   assert.deepEqual((await finishing).data, { error: "unknown_login" });
   assert.deepEqual(vault.secrets, {});
+});
+
+test("nothing that was begun before a disconnect is saved after it", async () => {
+  const { call, post, vault, logIn } = await start({ connected: false });
+  await logIn();
+  const { reached, go } = hold(post, DEVICE, [200, {}]);
+  const saving = call("save_password", { password: PASSWORD });
+  await reached;
+  await call("disconnect");
+  go();
+  await saving;
+  assert.deepEqual([vault.secrets, vault.versions], [{}, {}]);
+});
+
+test("someone who asks during a disconnect does not bring the login back", async () => {
+  const { call, vault, clock } = await start();
+  vault.wait = 20;
+  const leaving = call("disconnect");
+  const during = [];
+  for (let n = 0; n < 8; n += 1) during.push(call("connection_status"), await new Promise((then) => setTimeout(then, 10)));
+  assert.equal((await leaving).status, 200);
+  await Promise.all(during);
+  clock.now += 30 * MINUTE;
+  assert.equal((await call("connection_status")).data.login, "anonymous");
+  assert.deepEqual(errors(await call("list_folders")), { "digital-post": "login_required", "e-boks": "login_required" });
+  assert.deepEqual(vault.secrets, {});
+});
+
+test("a slow read from the key vault does not bring back what was removed", async () => {
+  const { call, vault, again } = await start();
+  await again();
+  let go;
+  vault.slowReads.push(new Promise((then) => (go = then)));
+  const asking = call("connection_status");
+  await new Promise((then) => setTimeout(then, 30));
+  assert.equal((await call("disconnect")).status, 200);
+  go();
+  await asking;
+  assert.equal((await call("connection_status")).data.login, "anonymous");
+});
+
+test("a disconnect that is not finished says so, and can be tried again", async () => {
+  const { call, vault } = await start();
+  vault.stuck = true;
+  for (let n = 0; n < 2; n += 1) assert.deepEqual((await call("disconnect")).data, { error: "key_vault_unavailable" });
+  vault.stuck = false;
+  assert.deepEqual((await call("disconnect")).data, { ok: true });
+  assert.deepEqual(vault.versions, {});
+});
+
+test("a renewed login that can't be saved still works, and is saved the next time", async () => {
+  const { call, post, vault, clock, again } = await start();
+  const renew = (to) => {
+    post.refresh = new Set([to]); // the one before it no longer works
+    post.access.add("access-new");
+    return [200, { access_token: "access-new", refresh_token: to, expires_in: 1_200 }];
+  };
+  clock.now += 30 * MINUTE;
+  vault.failures = 3;
+  post.replies[TOKEN] = () => renew("refresh-second");
+  assert.equal(errors(await call("list_folders"))["digital-post"], undefined);
+  assert.equal(vault.failures, 0);
+  post.replies = {};
+  clock.now += 30 * MINUTE;
+  assert.equal(errors(await call("list_folders"))["digital-post"], undefined);
+  await again();
+  assert.equal(errors(await call("list_folders"))["digital-post"], undefined);
 });
 
 test("a new login is not lost because the old one was refused at the same time", async () => {

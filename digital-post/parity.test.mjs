@@ -85,7 +85,7 @@ function sameKind({ accessExpiresAt, lastRenewAt, ...theirs }, got) {
   for (const time of [accessExpiresAt, got.accessExpiresAt, lastRenewAt ?? got.lastRenewAt, got.lastRenewAt]) assert.ok(Date.parse(time) > 0);
   return theirs;
 }
-/** Left out of ours on purpose: mailboxes of companies and others, and our own words in `note`. */
+/** Not the same on purpose: mailboxes of companies are left out, and `readOnly` and `note` are for each source. */
 const own = ({ note, readOnly, mailboxes, ...rest }) => ({ ...rest, mailboxes: mailboxes.filter((one) => one.id === "mb-1") });
 
 test("the status of Digital Post", async () => {
@@ -109,7 +109,7 @@ test("the name and folders of e-Boks", async () => {
   assert.deepEqual([status.mailboxes[0].ownerName, status.eboksRegistered], [name, registered]);
   assert.deepEqual((await theirs("eboks.list_folders")).folders, folders);
   assert.equal(folders.length, 3);
-  // The fields are called the same as in Digital Post.
+  // On purpose, the fields are called the same as in Digital Post.
   const renamed = folders.map(({ id, name, type, parentId }) => ({ id, name, folderType: type, parentFolderId: parentId }));
   assert.deepEqual((await ours("list_folders", "e-boks")).folders, renamed);
 });

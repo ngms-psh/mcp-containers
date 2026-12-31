@@ -23,22 +23,27 @@ async function serve(answer) {
 
 /** As the real one, a deleted secret must be purged before its name can be used, and that takes a moment. */
 export async function fakeVault() {
-  const vault = { secrets: {}, versions: {}, deleted: {}, down: false, failures: 0 };
+  const vault = { secrets: {}, versions: {}, deleted: {}, down: false, stuck: false, wait: 0, slowReads: [], failures: 0 };
   const { url, close } = await serve(async (request, sent) => {
     const { pathname } = new URL(request.url, "http://x");
     if (vault.down) return [500, {}];
     if (pathname === "/token") return request.headers["x-identity-header"] === "h" ? [200, { access_token: "t", expires_on: "9999999999" }] : [401, {}];
     if (request.headers.authorization !== "Bearer t") return [401, {}];
+    await new Promise((then) => setTimeout(then, vault.wait));
     const [, kind, name] = pathname.split("/");
     if (kind === "deletedsecrets" && request.method === "DELETE") {
       if (!(name in vault.deleted)) return [404, {}];
-      if (vault.deleted[name]-- > 0) return [409, {}];
+      if (vault.stuck || vault.deleted[name]-- > 0) return [409, {}];
       delete vault.deleted[name];
       delete vault.versions[name];
       return [204, ""];
     }
     if (kind !== "secrets") return [404, {}];
-    if (request.method === "GET") return name in vault.secrets ? [200, { value: vault.secrets[name] }] : [404, {}];
+    if (request.method === "GET") {
+      const found = name in vault.secrets ? [200, { value: vault.secrets[name] }] : [404, {}];
+      await vault.slowReads.shift();
+      return found;
+    }
     if (request.method === "PUT") {
       if (vault.failures-- > 0) return [500, {}];
       if (name in vault.deleted) return [409, {}];
@@ -60,7 +65,6 @@ export async function fakeVault() {
 const MAILBOXES = [
   { id: "mb-firm", ownerType: "ORGANISATION", ownerName: "Eksempel ApS", ownerIdentityId: "12345678" },
   { id: "mb-1", ownerType: "CITIZEN", ownerName: "Erna Eksempel", ownerIdentityId: "0101401234" },
-  { id: "mb-2", ownerType: "CITIZEN", ownerName: "En Anden", ownerIdentityId: "0202501234" },
 ];
 const FOLDERS = [
   { id: "f-in", name: "Indbakke", folderType: "INBOX" },
@@ -96,12 +100,14 @@ export async function fakePost({ secrets = SECRETS } = {}) {
     if (what === "POST digitalpost.dk/auth/oauth/token") {
       if (request.headers.authorization !== basic) return [401, { error: "invalid_client" }];
       const given = sent ? new URLSearchParams(sent) : searchParams;
+      if (given.get("client_id") !== "e-boks-mobile") return [400, { error: "invalid_request" }];
       if (given.get("grant_type") === "refresh_token") {
         return post.refresh.has(given.get("refresh_token")) ? tokens(given.get("refresh_token")) : [400, { error: "invalid_grant" }];
       }
       const login = post.logins[given.get("code")];
       delete post.logins[given.get("code")];
       const challenge = createHash("sha256").update(given.get("code_verifier") ?? "").digest("base64url");
+      if (given.get("grant_type") !== "authorization_code") return [400, { error: "unsupported_grant_type" }];
       if (login?.challenge !== challenge || given.get("redirect_uri") !== login.redirect) return [400, { error: "invalid_grant" }];
       const refresh = `refresh-${(post.made += 1)}`;
       post.refresh.add(refresh);
@@ -123,6 +129,7 @@ export async function fakePost({ secrets = SECRETS } = {}) {
     if (what === "POST oauth-dk.e-boks.com/1/connect/token") {
       const given = new URLSearchParams(sent);
       if (given.get("client_secret") !== secrets.eBoks || !post.userTokens.delete(given.get("usertoken"))) return [400, {}];
+      if (given.get("grant_type") !== "usertoken" || given.get("scope") !== "mobileapi offline_access" || given.get("client_id") !== "MobileApp-Short-Custom-id") return [400, {}];
       const token = `e-access-${(post.made += 1)}`;
       post.eBoks.set(token, given.get("deviceid"));
       return [200, { access_token: token, expires_in: 300 }];
@@ -151,7 +158,8 @@ export async function fakePost({ secrets = SECRETS } = {}) {
   const mitId = (address) => {
     const { origin, pathname, searchParams } = new URL(address);
     if (`${origin}${pathname}` !== "https://gateway.digitalpost.dk/auth/oauth/authorize") throw new Error("another address");
-    if (searchParams.get("code_challenge_method") !== "S256") throw new Error("no challenge");
+    const wanted = { code_challenge_method: "S256", idp: "nemloginEboksRealm", client_id: "e-boks-mobile", scope: "openid", response_type: "code" };
+    for (const [name, value] of Object.entries(wanted)) if (searchParams.get(name) !== value) throw new Error(`wrong ${name}`);
     const code = `code-${(post.made += 1)}`;
     post.logins[code] = { challenge: searchParams.get("code_challenge"), redirect: searchParams.get("redirect_uri") };
     return { state: searchParams.get("state"), code };

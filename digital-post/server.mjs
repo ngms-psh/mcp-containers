@@ -23,8 +23,7 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
 
   /** From the service, or as it was a moment ago. Never from before another login. */
   async function kept(source, what) {
-    await login.access();
-    const [key, id] = [`${source} ${what}`, await login.current()];
+    const [key, id] = [`${source} ${what}`, await sources[source].current()];
     const found = known.get(key);
     if (found?.id === id && now() - found.at < KEPT * 1_000) return found.answer;
     const answer = await sources[source][what]();
@@ -37,11 +36,15 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
     const one = async (name) => {
       const [data, error] = await run(name).then((data) => [data], (error) => [undefined, error]); // prettier-ignore
       if (!error) return { source: name, ...data };
-      if (!(error instanceof Refused)) throw error;
-      notes[name] = error.cause ? `${error.answer.error}: ${error.cause}` : error.answer.error;
-      return { source: name, ...error.answer };
+      return { source: name, error: noted(name, error, notes) };
     };
     return { sources: await Promise.all((source ? [source] : Object.keys(sources)).map(one)) };
+  }
+
+  /** What to answer when a source fails. Why is only for the log. */
+  function noted(name, error, notes) {
+    notes[name] = error instanceof Refused ? error.note : `failed: ${error.name}`;
+    return error instanceof Refused ? error.answer.error : "failed";
   }
 
   const source = z.enum(Object.keys(sources)).optional();
@@ -52,18 +55,16 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
         each(
           source,
           async (name) => {
-            const { about } = sources[name];
+            const { about, status } = sources[name];
             let [mailboxes, error] = [[], undefined];
-            if ((await login.status()).loggedIn) {
+            if ((await status()).loggedIn) {
               try {
                 mailboxes = await kept(name, "mailboxes");
-              } catch (refused) {
-                if (!(refused instanceof Refused)) throw refused;
-                error = refused.answer.error;
-                notes[name] = refused.cause ? `${error}: ${refused.cause}` : error;
+              } catch (wrong) {
+                error = noted(name, wrong, notes);
               }
             }
-            return { ...(await login.status()), mailboxes, ...about, ...(error && { error }) };
+            return { ...(await status()), mailboxes, ...about, ...(error && { error }) };
           },
           notes,
         ),
@@ -77,13 +78,12 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
       {},
       async () => {
         const { status, lastRenewAt, eboksRegistered } = await login.status();
-        const saved = !eboksRegistered && Boolean(await login.password.read());
         return {
           login: status,
           last_renewed: lastRenewAt,
           e_boks_registered: eboksRegistered,
-          password_saved: saved,
-          password_refused: !saved && Boolean((await login.device())?.refused),
+          password_saved: Boolean(await login.password.read()), // and not used yet
+          password_refused: Boolean((await login.device())?.refused),
         };
       },
     ],
@@ -119,9 +119,7 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
       await sources["e-boks"].ready();
       return { ok: true, e_boks_registered: true };
     } catch (error) {
-      if (!(error instanceof Refused)) throw error;
-      notes["e-boks"] = error.cause ? `${error.answer.error}: ${error.cause}` : error.answer.error;
-      return { ok: true, e_boks_registered: false, e_boks_error: error.answer.error };
+      return { ok: true, e_boks_registered: Boolean((await login.device())?.activated), e_boks_error: noted("e-boks", error, notes) };
     }
   }
 

@@ -4,4 +4,9 @@ export class Refused extends Error {
     super(error);
     Object.assign(this, { status, answer: { error }, cause });
   }
+
+  /** For the log. */
+  get note() {
+    return this.cause ? `${this.answer.error}: ${this.cause}` : this.answer.error;
+  }
 }
