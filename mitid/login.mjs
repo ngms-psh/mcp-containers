@@ -23,7 +23,8 @@ export const REASONS = {
   locked: "MitID says that something is blocked",
   changed: "the page is not one we know",
   cancelled: "someone stopped it",
-  not_handed_over: "the browser that should have the login did not get it, or the site did not accept it there",
+  not_handed_over: "the app that should have the login did not get it, or the site did not accept it there",
+  service_down: "the login could not be finished, and a new one does not help right now",
   failed: "an error in this program",
 };
 
@@ -49,7 +50,8 @@ class Stop extends Error {
  * called when MitID is ready for the code. `last` is why the one before was refused.
  * `handOver(login)` gets the open login and gives its ID in the other browser, or null. Without it
  * the login is logged off again.
- * `finish({ state, code })` is for a service with `app`, and is true when our own app could use the one-time code.
+ * `finish({ state, code })` is for a service with `app`, and gives null when our own app could use the one-time code,
+ * and otherwise a reason. It is not stopped once it has begun, because the code is then used.
  */
 export async function logIn({ chromium, service, credentials, askForCode, handOver, finish, tries = CODE_TRIES, tunnel, signal, ...options }) {
   const { waitMs = 30_000, stuckMs = 5_000, launch = {}, context = {} } = options;
@@ -238,7 +240,9 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   if (service.app) {
     report.step = "hand_over";
     const [state, code] = ["state", "code"].map((name) => ended.searchParams.get(name));
-    if (!state || !code || !(await finish({ state, code }).catch(() => false))) throw new Stop("not_handed_over");
+    if (!state || !code) throw new Stop("not_handed_over");
+    const failed = await finish({ state, code }).catch(() => "service_down");
+    if (failed) throw new Stop(failed);
     return time("loggedIn");
   }
   report.step = "home";

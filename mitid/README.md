@@ -2,7 +2,7 @@
 
 Logs a person in with MitID and a code display, in our own [browser](../browser), on the sites in `services.mjs`. For now that is sundhed.dk, Nordea and e-Boks. The pages of the last two have not been seen yet, and for Nordea only the way to MitID has a recipe. All of the browser's traffic goes through the [tunnel](../tunnel) in the same app.
 
-The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. It then either logs off again and tells whether it worked, or hands the open login over to the [browser](../browser), which can go on with it. The login at e-Boks ends at an address of its app, and then only the one-time code in it is given to [`digital-post`](../digital-post).
+The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. It then either logs off again and tells whether it worked, or hands the open login over to the [browser](../browser), which can go on with it. The login at e-Boks does neither: it ends at an address of an app, and only the one-time code in it is given to [`digital-post`](../digital-post).
 
 - **Only its own sites.** The addresses are fixed in `services.mjs`. A small proxy in front of the tunnel ([`gate.mjs`](../browser/gate.mjs)) stops everything else, also redirects.
 - **Nothing is typed before two checks:** that the address is MitID's, and that MitID says which site the login is to. They are done again before every field.
@@ -35,14 +35,14 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 | | |
 | --- | --- |
 | `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after 3 in a minute or 30 in an hour, and `423` for ten minutes after two refused codes in a row, also when they were in different logins, because three lock the MitID for a while. The counts are in memory, so they start over with the container |
-| ...with `"keep": true` | Hands the open login over instead of logging off. `stop` is an address, outside the site's own, where the site sends the person when all is done. The browser stops there and tells the address |
+| ...with `"keep": true` | Hands the open login over instead of logging off. `stop` is an address, outside the site's own, where the site sends the person when all is done. The browser stops there and tells the address. Not for e-Boks |
 | ...with `start` | Another first address, for a site that gives a new one each time. Its host must be in `starts` in `services.mjs`, and a site without an address of its own can't do without it |
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
 | `POST /login/{id}/code` | `{"code": "123456"}`, when `state` is `code` |
 | `DELETE /login/{id}` | Stops it, also when it has been handed over |
 | `POST /check` | Is passed on to the tunnel, with the answer as it is. The tunnel only answers inside the app |
 
-`state` is `starting`, `code` (MitID is ready for a code, and has 3 minutes to get it), `checking` or `done`. With `code` comes `attempt`, and `last` is why the code before was refused. With `done` comes `ok`, `logged_off`, `held`, which is the ID in the browser of a login that was handed over, and `reason`, which is one of `REASONS` in `login.mjs`, or `no_login` when the key vault has none. For a site without `check`, `ok` only means that the person came back to the site. `times` has the seconds until MitID was ready for the code and until the person was logged in.
+`state` is `starting`, `code` (MitID is ready for a code, and has 3 minutes to get it), `checking` or `done`. With `code` comes `attempt`, and `last` is why the code before was refused. With `done` comes `ok`, `logged_off`, `held`, which is the ID in the browser of a login that was handed over, and `reason`, which is one of `REASONS` in `login.mjs`, or `no_login` when the key vault has none. For a site without `check`, `ok` only means that the person came back to the site, and for e-Boks that `digital-post` could use the one-time code. `times` has the seconds until MitID was ready for the code and until the person was logged in.
 
 ## Tests
 

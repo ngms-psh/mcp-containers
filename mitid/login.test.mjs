@@ -281,7 +281,7 @@ async function post(pages = {}, finish) {
   const start = "https://gateway.digitalpost.dk/auth/oauth/authorize?state=s1";
   const { asked, ...result } = await login([CODE], {
     service: { ...SERVICES.eboks, start },
-    finish: finish ?? (async (answer) => given.push(answer) > 0),
+    finish: finish ?? (async (answer) => void given.push(answer)),
   });
   assert.ok(!JSON.stringify(result).includes("hemmelig"));
   return { result, given };
@@ -300,8 +300,13 @@ for (const [how, pages] of [
   });
 
 test("a login that the app did not get is not one that worked", async () => {
-  const { result } = await post({}, async () => false);
+  const { result } = await post({}, async () => "not_handed_over");
   assert.deepEqual([result.ok, result.reason, result.step], [false, "not_handed_over", "hand_over"]);
+});
+
+test("nobody is asked to log in again when the app does not answer", async () => {
+  const { result } = await post({}, async () => Promise.reject(new Error("timeout")));
+  assert.deepEqual([result.ok, result.reason], [false, "service_down"]);
 });
 
 test("a login that was refused at the end gives no code", async () => {

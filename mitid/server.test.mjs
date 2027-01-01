@@ -254,7 +254,7 @@ test("the login to e-Boks begins at the address it is given, and only when its o
   const start_ = "https://gateway.digitalpost.dk/auth/oauth/authorize?state=s1";
   const asked = { service: "eboks", start: start_ };
   assert.equal((await (await start()).call("POST", "/login", asked)).status, 400);
-  const finish = { eboks: async () => true };
+  const finish = { eboks: async () => null };
   const { call, until, runs } = await start({ finish, browser: {} });
   for (const wrong of [{ service: "eboks" }, { ...asked, keep: true }, { ...asked, start: "https://evil.example/" }]) {
     assert.equal((await call("POST", "/login", wrong)).status, 400);
@@ -265,22 +265,25 @@ test("the login to e-Boks begins at the address it is given, and only when its o
   await call("DELETE", `/login/${id}`);
 });
 
-test("the one-time code goes to our own app, once, and nothing comes back", async () => {
+test("the one-time code goes to our own app, and only whether it worked comes back", async () => {
   const sent = [];
-  let status = 200;
+  let [status, answer] = [200, { ok: true }];
   const app = await listen(
     http.createServer(async (request, response) => {
       if (request.method === "GET") return response.end('{"access_token":"mine"}');
       let text = "";
       for await (const part of request) text += part;
       sent.push([request.url, request.headers.authorization, JSON.parse(text)]);
-      response.writeHead(status).end('{"ok":true}');
+      response.writeHead(status).end(JSON.stringify(answer));
     }),
   );
   const give = postApp(app + "/", "api://digital-post", { IDENTITY_ENDPOINT: app, IDENTITY_HEADER: "x" });
-  assert.equal(await give({ state: "s1", code: "c1" }), true);
+  assert.equal(await give({ state: "s1", code: "c1" }), null);
   assert.deepEqual(sent, [["/finish_login", "Bearer mine", { state: "s1", code: "c1" }]]);
-  status = 409;
-  assert.equal(await give({ state: "s1", code: "c1" }), false);
-  assert.equal(sent.length, 2);
+  for (const [error, reason] of [["login_failed", "not_handed_over"], ["unknown_login", "not_handed_over"], ["service_unavailable", "service_down"], [undefined, "service_down"]]) {
+    [status, answer] = [500, { error }];
+    sent.length = 0;
+    assert.equal(await give({ state: "s1", code: "c1" }), reason);
+    assert.equal(sent.length, 1); // never again by itself
+  }
 });

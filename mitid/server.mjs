@@ -75,7 +75,8 @@ export function browserApp(url, resource, env = process.env, { readyMs = 90_000,
 
 /**
  * Gives the one-time code of a login to the app with ../digital-post, which began it. It works once, so it is only
- * sent once. What comes back when it is used stays there, and here we only learn whether it worked.
+ * sent once. What comes back when it is used stays there, and here we only learn whether it worked, or if it helps to
+ * log in again.
  */
 export function postApp(url, resource, env = process.env, { giveMs = 90_000 } = {}) {
   return async ({ state, code }) => {
@@ -85,8 +86,8 @@ export function postApp(url, resource, env = process.env, { giveMs = 90_000 } = 
       headers: { Authorization: `Bearer ${await identity(resource, env)}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(giveMs),
     });
-    await answer.body?.cancel();
-    return answer.ok;
+    const { error = "no_answer" } = answer.ok ? { error: null } : await answer.json().catch(() => ({}));
+    return error && (["login_failed", "unknown_login"].includes(error) ? "not_handed_over" : "service_down");
   };
 }
 

@@ -23,9 +23,9 @@ export const SERVICES = {
   // The pages have not been seen yet, and when MitID calls it something else, the login stops.
   eboks: {
     starts: ["gateway.digitalpost.dk"],
-    allowed: ["digitalpost.dk", "nemlog-in.dk", "mitid.dk"],
+    allowed: ["digitalpost.dk", "e-boks.dk", "e-boks.com", "nemlog-in.dk", "mitid.dk"],
     mitid: "nemlog-in.mitid.dk",
-    named: /log på hos (e-boks|digital post)(?!\w|[.-]\w)/i,
+    named: /log på hos (e-boks(\.dk)?|digital post)(?!\w|[.-]\w)/i,
     before: ["#mitIDConfirmation"],
     app: "eboksdk://ngdpoidc/callback",
   },
