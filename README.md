@@ -1,6 +1,6 @@
 # mcp-containers
 
-Container images for MCP servers that we host ourselves, and for what they need to run. GitHub Actions builds each image and publishes it to GitHub Container Registry, and it is deployed by its digest.
+Container images for MCP servers that we host ourselves, and for what they need to run. GitHub Actions builds each image that is changed and publishes it to GitHub Container Registry, and it is deployed by its digest.
 
 | Image | |
 | --- | --- |
@@ -22,13 +22,25 @@ Each server has its own folder with:
 
 ## Updates
 
-Dependabot looks for new versions once a week. An npm package must be seven days old first, unless the update fixes a vulnerability. When the tests pass, small updates are merged and published automatically (`.github/small_update.sh`). Larger ones, and new versions of GitHub Actions and `handle-mcp`, wait for a person. BankMCP and digitalpost-mcp are not looked for. Instead, `.github/upstream_changes.sh` makes an issue when their code has changed, see [`enable-banking`](enable-banking) and [`digital-post`](digital-post).
+Dependabot looks for new versions once a week. An npm package must be seven days old first, unless the update fixes a vulnerability. Updates from Dependabot are tested in GitHub Actions. When the tests pass, small updates are merged and published automatically (`.github/small_update.sh`). Larger ones, and new versions of GitHub Actions and `handle-mcp`, wait for a person. BankMCP and digitalpost-mcp are not looked for. Instead, `.github/upstream_changes.sh` makes an issue when their code has changed, see [`enable-banking`](enable-banking) and [`digital-post`](digital-post).
 
 The tag `main` is always the newest image that passed, and it is deployed without anyone looking at it first. A change here must therefore work with the programs that already use the container.
 
 ## One ID through all the logs
 
 Send `X-Correlation-Id` with ten random lowercase letters to any of the apps but `tunnel`, and it is in the log line of the call as `correlation_id`. `mitid` sends it on to `browser` and `digital-post`. Then one search finds all that happened in one phone call. Anything else in the header is left out.
+
+## Tests
+
+A change is tested once, and only the images it is in. Our own changes are tested before the merge, on the computer where they are made. GitHub Actions doesn't test them again, neither on the pull request nor after the merge. There, the images that are changed are built, started and published.
+
+```
+.github/images.sh test
+```
+
+It finds the images that are not as on main, and runs their tests. Files that have passed are not tested again.
+
+Write in the pull request what was tested. Don't merge a change that has not been.
 
 ## This repository is public
 
