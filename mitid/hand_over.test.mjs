@@ -17,7 +17,7 @@ const BANK = {
   allowed: ["bank.example", "bank.mitid.example"],
   starts: ["consent.bank.example"],
   mitid: "bank.mitid.example",
-  named: /log på hos example bank/i,
+  name: "Example Bank",
   home: "consent.bank.example",
 };
 const UNKNOWN = "0f0e0d0c-1111-4222-8333-444455556666";

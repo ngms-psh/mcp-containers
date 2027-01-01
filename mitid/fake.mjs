@@ -13,6 +13,8 @@ export const PASSWORD = "Opdigtet+kode%ord 9";
 export const CODE = "481516";
 export const SID = "hemmelig-session";
 export const APP = "eboksdk://ngdpoidc/callback?code=hemmelig-engangskode&state=s1";
+// The real page has several of these around the one that a person can see.
+const HIDDEN = "<input type=text style=visibility:hidden>";
 export const STOP = "https://app.example/bank";
 const MITID = "https://nemlog-in.mitid.dk";
 
@@ -25,6 +27,7 @@ export async function fakeSite() {
     code: CODE, // the one that is right
     wrong: "Koden er forkert. Prøv igen.",
     digits: false, // a field for each digit
+    buttonMs: 0, // before the button before MitID does something
     pages: {}, // instead of the usual ones
     session: false,
     logsOff: true,
@@ -33,14 +36,18 @@ export async function fakeSite() {
   const top = () => `<!doctype html><meta charset=utf-8><h1>Log på hos ${site.service}</h1>`;
   const form = (action, label, input, button, error = "") =>
     `${top()}<p>${error}</p><form method=post action="${action}"><label>${label} ${input}</label><button>${button}</button></form>`;
-  const user = (error) => form("/user", "BRUGER-ID", "<input name=user>", "FORTSÆT", error) + "Glemt bruger-ID?";
+  const user = (error) => form("/user", "BRUGER-ID", `${HIDDEN}<input name=user>${HIDDEN}`, "FORTSÆT", error) + "Glemt bruger-ID?";
   const code = (error) =>
     form("/code", "ENGANGSKODE", site.digits ? '<input name=code type=tel maxlength=1 style="width:1em">'.repeat(6) : "<input name=code type=tel>", "FORTSÆT", error) +
     "Tryk på din kodeviser";
   const password = (error) => form("/password", "ADGANGSKODE", "<input name=password type=password>", "GODKEND", error);
   const page = {
     "www.sundhed.dk/login/unsecure/logon.ashx": () => ({ to: "https://login.nemlog-in.dk/" }),
-    "login.nemlog-in.dk/": () => `<a id=mitIDConfirmation href="${MITID}/">Fortsæt til login</a>`,
+    "login.nemlog-in.dk/": () => ({ to: `${MITID}/login/mitid` }),
+    // The button is at MitID's own address, on a page that does not say which site the login is to.
+    "nemlog-in.mitid.dk/login/mitid": () => `<!doctype html><meta charset=utf-8><h1>Log på med MitID</h1>
+      <button id=mitIDConfirmation type=button>Fortsæt til login</button><h1>Driftstatus</h1><script>
+      setTimeout(() => (mitIDConfirmation.onclick = () => (location = "/")), ${site.buttonMs});</script>`,
     "nemlog-in.mitid.dk/": () => user(""),
     "nemlog-in.mitid.dk/user": (sent) => (sent.user === USER ? code("") : user("Bruger-ID findes ikke.")),
     "nemlog-in.mitid.dk/code": (sent) => (sent.code === site.code ? password("") : code(site.wrong)),
