@@ -50,9 +50,25 @@ async function read(request, most = MOST) {
   return sent;
 }
 
+/** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
+const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
+
 const pick = (names, get) => Object.fromEntries(names.map((name) => [name, get(name)]).filter(([, value]) => value));
 
-export function createFront({ may, mcp, logins, tunnel, check }) {
+export function createFront({ may, mcp, logins, tunnel, check, log = console.log }) {
+  let lastStatus; // it is asked for every second while the app starts
+
+  /** What was asked for, how it went and how long it took. Never an address, a login or what a page says. */
+  function written(call, request, status, began) {
+    const correlation_id = correlationId(request);
+    if (call === "GET /status") {
+      const now = `${status} ${correlation_id}`;
+      if (now === lastStatus) return;
+      lastStatus = now;
+    }
+    log(JSON.stringify({ call, status, ms: Date.now() - began, correlation_id }));
+  }
+
   async function toMcp(request, response, to = mcp, also = () => true) {
     let body;
     if (request.method === "POST") {
@@ -70,6 +86,7 @@ export function createFront({ may, mcp, logins, tunnel, check }) {
         response.writeHead(200, { "Content-Type": "application/json" });
         return response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id ?? null, error }));
       }
+      if (message.method === "tools/call") request.tool = message.params.name; // it is on the list
       body = JSON.stringify(message); // written again, so it is read there as it was here
     }
     const gone = new AbortController();
@@ -107,7 +124,7 @@ export function createFront({ may, mcp, logins, tunnel, check }) {
   async function toLogins(request, response, path = "/") {
     const sent = request.method === "POST" ? await read(request, LOGIN_MOST) : undefined;
     if (sent === null) return response.writeHead(413, { Connection: "close" }).end();
-    const answer = await fetch(logins + path, { method: request.method, body: sent, signal: AbortSignal.timeout(90_000) });
+    const answer = await fetch(logins + path, { method: request.method, body: sent, headers: pick(["x-correlation-id"], () => correlationId(request)), signal: AbortSignal.timeout(90_000) });
     response.writeHead(answer.status, pick(["content-type"], (name) => answer.headers.get(name)));
     response.end(await answer.text());
   }
@@ -136,6 +153,13 @@ export function createFront({ may, mcp, logins, tunnel, check }) {
     if (!answer) return response.writeHead(404).end();
     const status = await may(request, what).catch(() => 503);
     if (status !== 200) return response.writeHead(status).end();
+    const began = Date.now();
+    const path = request.url.replace(LOGIN, (_, id, mcpToo = "") => `/login/{id}${mcpToo}`);
+    // MCP also pings and lists its tools. That tells nothing, unless it fails.
+    response.on("close", () => {
+      const status = response.writableFinished ? response.statusCode : 499; // the caller gave up
+      if (request.tool || !path.endsWith("/mcp") || status >= 400) written(request.tool ?? `${request.method} ${path}`, request, status, began);
+    });
     try {
       await answer(request, response);
     } catch {

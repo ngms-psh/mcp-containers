@@ -17,6 +17,10 @@ const REFUSED_MS = 600_000; // no login after CODE_TRIES refused codes in a row,
 const REFUSED = ["wrong_code", "expired_code"];
 const PAST_CODE = ["password", "home", "hand_over", "off"]; // steps that MitID only gets to with a right code
 
+/** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
+const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
+const passOn = (correlation) => correlation && { "X-Correlation-Id": correlation };
+
 /** A token for the app's own identity. */
 async function identity(resource, env) {
   const address = `${env.IDENTITY_ENDPOINT}?${new URLSearchParams({ "api-version": "2019-08-01", resource })}`;
@@ -50,23 +54,23 @@ export function keyVault(vault, env = process.env) {
  */
 export function browserApp(url, resource, env = process.env, { readyMs = 90_000, giveMs = 60_000 } = {}) {
   const address = `${url.replace(/\/$/, "")}/login`;
-  const call = async (method, ms, body) =>
-    fetch(address, { method, body, headers: { Authorization: `Bearer ${await identity(resource, env)}` }, signal: AbortSignal.timeout(ms) });
-  const ready = async () => {
+  const call = async (method, ms, correlation, body) =>
+    fetch(address, { method, body, headers: { Authorization: `Bearer ${await identity(resource, env)}`, ...passOn(correlation) }, signal: AbortSignal.timeout(ms) });
+  const ready = async (correlation) => {
     for (const end = Date.now() + readyMs; Date.now() < end; await new Promise((again) => setTimeout(again, 500))) {
-      const status = await call("DELETE", readyMs).then((answer) => answer.status, () => 0); // prettier-ignore
+      const status = await call("DELETE", readyMs, correlation).then((answer) => answer.status, () => 0); // prettier-ignore
       if (status === 200) return true;
       if (status === 401 || status === 403) break;
     }
     return false;
   };
-  const drop = () => call("DELETE", giveMs).catch(() => {});
-  const give = async (login) => {
+  const drop = (correlation) => call("DELETE", giveMs, correlation).catch(() => {});
+  const give = async (login, correlation) => {
     try {
-      const answer = await call("POST", giveMs, JSON.stringify(login));
+      const answer = await call("POST", giveMs, correlation, JSON.stringify(login));
       return answer.ok ? (await answer.json()).id : null;
     } catch {
-      await drop();
+      await drop(correlation);
       return null;
     }
   };
@@ -79,11 +83,11 @@ export function browserApp(url, resource, env = process.env, { readyMs = 90_000,
  * log in again.
  */
 export function postApp(url, resource, env = process.env, { giveMs = 90_000 } = {}) {
-  return async ({ state, code }) => {
+  return async ({ state, code }, correlation) => {
     const answer = await fetch(`${url.replace(/\/$/, "")}/finish_login`, {
       method: "POST",
       body: JSON.stringify({ state, code }),
-      headers: { Authorization: `Bearer ${await identity(resource, env)}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${await identity(resource, env)}`, "Content-Type": "application/json", ...passOn(correlation) },
       signal: AbortSignal.timeout(giveMs),
     });
     const { error = "no_answer" } = answer.ok ? { error: null } : await answer.json().catch(() => ({}));
@@ -104,9 +108,9 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     refusedAt = clock();
   }
 
-  function begin(name, keep, more) {
+  function begin(name, keep, more, correlation) {
     now?.stop.abort();
-    const login = { id: randomUUID(), state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now() };
+    const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
     const askForCode = (attempt, last) => {
       Object.assign(login, { state: "code", attempt, last });
@@ -129,16 +133,16 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       let result;
       try {
         const found = await credentials();
-        const ready = keep && found && browser.ready();
+        const ready = keep && found && browser.ready(correlation);
         const { signal } = login.stop;
         const handOver = async (open) => {
           if (!(await ready) || signal.aborted) return null;
-          const id = await browser.give(open);
-          if (id && signal.aborted) await browser.drop();
+          const id = await browser.give(open, correlation);
+          if (id && signal.aborted) await browser.drop(correlation);
           return signal.aborted ? null : id;
         };
         result = found
-          ? await run({ service, credentials: found, askForCode, handOver: keep ? handOver : undefined, finish: finish[name], tries: login.tries, signal })
+          ? await run({ service, credentials: found, askForCode, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal })
           : { ok: false, reason: "no_login" };
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
@@ -151,7 +155,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       login.state = "done";
       login.result = result;
       setTimeout(() => now === login && (now = null), KEEP_MS).unref();
-      log(JSON.stringify({ service: name, codes: login.attempt, ...result, ...(result.held && { held: true }) }));
+      log(JSON.stringify({ service: name, codes: login.attempt, ...result, ...(result.held && { held: true }), correlation_id: correlation }));
     })();
     return login;
   }
@@ -181,7 +185,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       if (LIMITS.some(([most, ms]) => since(ms).length >= most)) return [429];
       begun = since(LIMITS.at(-1)[1]);
       begun.push(clock());
-      now = begin(service, keep, { ...(start && { start }), ...(stop && { stop }) });
+      now = begin(service, keep, { ...(start && { start }), ...(stop && { stop }) }, correlationId(request));
       return [202, shown(now)];
     }
     const login = now;
@@ -190,7 +194,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     if (method === "GET" && what === undefined) return [200, shown(login)];
     if (method === "DELETE" && what === undefined) {
       login.stop.abort();
-      if (login.result?.held) await browser.drop();
+      if (login.result?.held) await browser.drop(login.correlation);
       return [204];
     }
     if (method === "POST" && what === "code") {

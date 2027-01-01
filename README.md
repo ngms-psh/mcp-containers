@@ -26,6 +26,10 @@ Dependabot looks for new versions once a week. An npm package must be seven days
 
 The tag `main` is always the newest image that passed, and it is deployed without anyone looking at it first. A change here must therefore work with the programs that already use the container.
 
+## One ID through all the logs
+
+Send `X-Correlation-Id` with ten random lowercase letters to any of the apps but `tunnel`, and it is in the log line of the call as `correlation_id`. `mitid` sends it on to `browser` and `digital-post`. Then one search finds all that happened in one phone call. Anything else in the header is left out.
+
 ## Tests
 
 A change is tested once, and only the images it is in. Our own changes are tested before the merge, on the computer where they are made. GitHub Actions doesn't test them again, neither on the pull request nor after the merge. There, the images that are changed are built, started and published.

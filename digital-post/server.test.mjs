@@ -39,8 +39,8 @@ async function start({ may = async () => 200, connected = true, ...options } = {
     return `http://127.0.0.1:${server.address().port}`;
   };
   let url = await begin();
-  const call = async (name, data = {}, method = "POST") => {
-    const answer = await fetch(`${url}/${name}`, { method, body: method === "POST" ? JSON.stringify(data) : undefined });
+  const call = async (name, data = {}, method = "POST", headers = {}) => {
+    const answer = await fetch(`${url}/${name}`, { method, headers, body: method === "POST" ? JSON.stringify(data) : undefined });
     const text = await answer.text();
     return { status: answer.status, data: text && JSON.parse(text) };
   };
@@ -505,4 +505,10 @@ test("neither the log nor an answer has anything private", async () => {
   }
   assert.ok(log.length > 20 && log.some((line) => line.includes("service_unavailable")));
   for (const word of PRIVATE) assert.ok(!log.join("\n").includes(word), word);
+});
+
+test("the log has the ID of the phone call, and nothing else from that header", async () => {
+  const { call, log } = await start();
+  for (const id of ["bcdfghjkmn", "someone@example.com"]) await call("list_folders", {}, "POST", { "X-Correlation-Id": id });
+  assert.deepEqual(log.slice(-2).map((line) => JSON.parse(line).correlation_id), ["bcdfghjkmn", undefined]);
 });

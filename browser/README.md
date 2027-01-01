@@ -61,7 +61,7 @@ Any other tool or argument is refused, whoever asks. The list is in `front.mjs`.
 
 `access.mjs` checks the signature, issuer, audience, tenant and time of the token with [jose](https://github.com/panva/jose). Entra ID in front of the app must check it too, so one mistake is not enough to get in. [`mitid`](../mitid) uses the same file.
 
-Nothing about the sites is logged.
+Nothing about the sites is logged, only which tool was called, how it went and how long it took.
 
 ## Tests
 

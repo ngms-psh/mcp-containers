@@ -29,8 +29,8 @@ async function start({ may = async () => 200, connected = true, ...options } = {
   };
   let url = await begin();
   open.push(bank, vault);
-  const call = async (name, data = {}, method = "POST") => {
-    const answer = await fetch(`${url}/${name}`, { method, body: method === "POST" ? JSON.stringify(data) : undefined });
+  const call = async (name, data = {}, method = "POST", headers = {}) => {
+    const answer = await fetch(`${url}/${name}`, { method, headers, body: method === "POST" ? JSON.stringify(data) : undefined });
     const text = await answer.text();
     return { status: answer.status, data: text && answer.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text };
   };
@@ -715,4 +715,10 @@ test("shopping often in the same shop is not many recurring payments", async () 
     paid("Husleje", [3, 5000], [33, 5000], [64, 5000]),
   );
   assert.deepEqual(told.map((one) => one[0]), ["Husleje"]); // prettier-ignore
+});
+
+test("the log has the ID of the phone call, and nothing else from that header", async () => {
+  const { call, log } = await start();
+  for (const id of ["bcdfghjkmn", "someone@example.com"]) await call("list_accounts", {}, "POST", { "X-Correlation-Id": id });
+  assert.deepEqual(log.slice(-2).map((line) => JSON.parse(line).correlation_id), ["bcdfghjkmn", undefined]);
 });

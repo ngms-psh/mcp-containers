@@ -15,7 +15,7 @@ async function listen(server) {
 
 /** The front with a made-up Playwright MCP and tunnel behind it. */
 async function start({ may = async () => 200, up = true, browser = true } = {}) {
-  const got = [];
+  const [got, log] = [[], []];
   const mcp = await listen(
     http.createServer(async (request, response) => {
       let body = "";
@@ -29,11 +29,11 @@ async function start({ may = async () => 200, up = true, browser = true } = {}) 
     got.push({ url: request.url });
     response.writeHead(request.url === "/check" ? 200 : up ? 200 : 503).end('{"works":true}');
   })); // prettier-ignore
-  const url = await listen(createFront({ may, mcp: browser ? `${mcp}/mcp` : "http://127.0.0.1:1/mcp", tunnel, check: `${tunnel}/check` }));
+  const url = await listen(createFront({ may, log: (line) => log.push(JSON.parse(line)), logins: `${mcp}/logins`, mcp: browser ? `${mcp}/mcp` : "http://127.0.0.1:1/mcp", tunnel, check: `${tunnel}/check` }));
   const send = (body, more = {}) =>
     fetch(`${url}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer secret" }, body: typeof body === "string" ? body : JSON.stringify(body), ...more });
   const use = async (name, args) => (await send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } })).text();
-  return { url, got, send, use };
+  return { url, got, log, send, use };
 }
 
 test("the tools on the list get through, and the answer comes back", async () => {
@@ -137,4 +137,32 @@ test("whether the home network is up, and the test of the file", async () => {
   assert.equal((await fetch(`${early.url}/status`)).status, 502);
   const down = await start({ up: false });
   assert.equal((await fetch(`${down.url}/status`)).status, 503);
+});
+
+test("the log has the phone call and what was done, but no address and no ID of a login", async () => {
+  const { url, got, log, send } = await start();
+  const headers = { "Content-Type": "application/json", "X-Correlation-Id": "bcdfghjkmn" };
+  const done = async (answer) => (await answer).text();
+  const call = (method, params) => done(send({ jsonrpc: "2.0", id: 7, method, params }, { headers }));
+  for (let i = 0; i < 3; i++) await done(fetch(`${url}/status`, { headers }));
+  await call("ping");
+  await call("tools/call", { name: "browser_navigate", arguments: { url: "https://private.example/" } });
+  await done(fetch(`${url}/login/00000000-0000-4000-8000-000000000000`, { method: "DELETE", headers }));
+  await done(send("{", { headers: { ...headers, "X-Correlation-Id": "someone@example.com" } }));
+  assert.deepEqual(
+    log.map(({ call, status, correlation_id: id }) => [call, status, id]),
+    [["GET /status", 200, "bcdfghjkmn"], ["browser_navigate", 200, "bcdfghjkmn"], ["DELETE /login/{id}", 200, "bcdfghjkmn"], ["POST /mcp", 400, undefined]],
+  );
+  assert.equal(got.at(-1).headers["x-correlation-id"], "bcdfghjkmn"); // the open login tells when it is closed
+  assert.ok(!JSON.stringify(log).includes("private"));
+});
+
+test("a caller that gives up is not logged as answered", async () => {
+  const { url, log } = await start();
+  const request = http.request(`${url}/mcp`, { method: "POST", headers: { "Content-Length": 10 } });
+  request.on("error", () => {}).write("{");
+  await new Promise((again) => setTimeout(again, 100));
+  request.destroy();
+  for (let i = 0; i < 50 && !log.length; i++) await new Promise((again) => setTimeout(again, 20));
+  assert.deepEqual(log.map(({ call, status }) => [call, status]), [["POST /mcp", 499]]);
 });

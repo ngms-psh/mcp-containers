@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 
 import httpx
@@ -125,6 +126,13 @@ class Logins:
         return self._token
 
 
+def correlation_id(request: Request) -> str | None:
+    """The random ID of the phone call that the caller is in, so that one search finds all that was
+    logged about it."""
+    given = request.headers.get("X-Correlation-Id", "")
+    return given if re.fullmatch("[a-z]{10}", given) else None
+
+
 def web(logins: Logins, access: Access):
     """The web app. Every request stands alone, so the container may be turned off at any time."""
     for tool in [t.name for t in mcp._tool_manager.list_tools()]:
@@ -143,16 +151,34 @@ def web(logins: Logins, access: Access):
     )
 
     async def outer(scope, receive, send):
-        if scope["type"] == "http" and scope["path"] != "/health":
-            try:
-                status = await access.check(Request(scope).headers.get("Authorization", ""))
-            except (httpx.HTTPError, jwt.PyJWTError, ValueError) as exc:
-                log.error("The keys of Entra ID could not be read: %s", type(exc).__name__)
-                status = 503
-            if status != 200:
-                await PlainTextResponse("", status)(scope, receive, send)
-                return
-        if scope["type"] == "http" and scope["path"] == "/mcp":
+        if scope["type"] != "http" or scope["path"] == "/health":
+            await inner(scope, receive, send)
+            return
+        began, status = time.monotonic(), 0
+
+        async def answer(message):
+            nonlocal status
+            status = message.get("status", status)
+            await send(message)
+
+        try:
+            await let_in(scope, receive, answer)
+        finally:
+            line = {"call": scope["path"], "status": status}
+            line["ms"] = round((time.monotonic() - began) * 1000)
+            line["correlation_id"] = correlation_id(Request(scope))
+            log.info(json.dumps(line))
+
+    async def let_in(scope, receive, send):
+        try:
+            status = await access.check(Request(scope).headers.get("Authorization", ""))
+        except (httpx.HTTPError, jwt.PyJWTError, ValueError) as exc:
+            log.error("The keys of Entra ID could not be read: %s", type(exc).__name__)
+            status = 503
+        if status != 200:
+            await PlainTextResponse("", status)(scope, receive, send)
+            return
+        if scope["path"] == "/mcp":
             try:
                 await logins.refresh()
             except (httpx.HTTPError, KeyError, ValueError) as exc:
@@ -168,7 +194,8 @@ def only_our_log() -> None:
     """The libraries write what is searched for, addresses and the store's own text."""
     handler = logging.StreamHandler()
     handler.addFilter(logging.Filter(log.name))
-    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    # Only the message, so a line of JSON is one.
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True, format="%(message)s")
 
 
 def main() -> None:

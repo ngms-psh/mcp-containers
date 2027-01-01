@@ -3,7 +3,7 @@ import http from "node:http";
 import { afterEach, test } from "node:test";
 
 import { CODE, PASSWORD, USER } from "./fake.mjs";
-import { createServer, keyVault, postApp } from "./server.mjs";
+import { browserApp, createServer, keyVault, postApp } from "./server.mjs";
 import { SERVICES } from "./services.mjs";
 
 const open = [];
@@ -33,8 +33,8 @@ async function start(options = {}) {
   };
   const credentials = async () => ({ user: USER, password: PASSWORD });
   const url = await listen(createServer({ may: async () => 200, run, credentials, log: (line) => log.push(line), ...options }));
-  const call = async (method, path, data) => {
-    const answer = await fetch(url + path, { method, body: data && JSON.stringify(data) });
+  const call = async (method, path, data, headers = {}) => {
+    const answer = await fetch(url + path, { method, headers, body: data && JSON.stringify(data) });
     const text = await answer.text();
     return { status: answer.status, text, ...(text && JSON.parse(text)) };
   };
@@ -254,14 +254,14 @@ test("the login to e-Boks begins at the address it is given, and only when its o
   const start_ = "https://gateway.digitalpost.dk/auth/oauth/authorize?state=s1";
   const asked = { service: "eboks", start: start_ };
   assert.equal((await (await start()).call("POST", "/login", asked)).status, 400);
-  const finish = { eboks: async () => null };
+  const finish = { eboks: async () => "given" };
   const { call, until, runs } = await start({ finish, browser: {} });
   for (const wrong of [{ service: "eboks" }, { ...asked, keep: true }, { ...asked, start: "https://evil.example/" }]) {
     assert.equal((await call("POST", "/login", wrong)).status, 400);
   }
   const { id } = await call("POST", "/login", asked);
   await until(id, "code");
-  assert.deepEqual([runs[0].service.start, runs[0].finish], [start_, finish.eboks]);
+  assert.deepEqual([runs[0].service.start, await runs[0].finish({ code: "c1" })], [start_, "given"]);
   await call("DELETE", `/login/${id}`);
 });
 
@@ -286,4 +286,29 @@ test("the one-time code goes to our own app, and only whether it worked comes ba
     assert.equal(await give({ state: "s1", code: "c1" }), reason);
     assert.equal(sent.length, 1); // never again by itself
   }
+});
+
+test("the ID of the phone call is in the log, and the other apps get it too", async () => {
+  const got = [];
+  const other = await listen(
+    http.createServer((request, response) => {
+      const token = request.url.startsWith("/token");
+      if (!token) got.push([request.method, request.url, request.headers["x-correlation-id"]]);
+      response.writeHead(200, { "Content-Type": "application/json" }).end(token ? '{"access_token":"t"}' : '{"id":"held"}');
+    }),
+  );
+  const env = { IDENTITY_ENDPOINT: `${other}/token`, IDENTITY_HEADER: "x" };
+  const run = async ({ handOver, finish }) => {
+    if (finish) return { ok: !(await finish({ state: "s", code: "c" })) };
+    return { ok: true, held: await handOver({}) };
+  };
+  const { call, until, log } = await start({ run, browser: browserApp(other, "r", env), finish: { eboks: postApp(other, "r", env) } });
+  const id = { "X-Correlation-Id": "bcdfghjkmn" };
+  const one = await call("POST", "/login", { service: "sundhed", keep: true }, id);
+  await until(one.id, "done");
+  await call("DELETE", `/login/${one.id}`);
+  const two = await call("POST", "/login", { service: "eboks", start: SERVICES.eboks.starts.map((host) => `https://${host}/`)[0] }, id);
+  await until(two.id, "done");
+  assert.deepEqual(got, [["DELETE", "/login"], ["POST", "/login"], ["DELETE", "/login"], ["POST", "/finish_login"]].map((call) => [...call, "bcdfghjkmn"]));
+  assert.deepEqual(log.map((line) => JSON.parse(line).correlation_id), ["bcdfghjkmn", "bcdfghjkmn"]);
 });
