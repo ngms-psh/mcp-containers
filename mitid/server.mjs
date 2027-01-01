@@ -187,7 +187,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     if (method === "POST" && id === undefined) {
       const { service, method: way = "browser", keep = false, start, stop } = await body(request);
       if (!Object.hasOwn(services, service ?? "")) return [400];
-      if (!Object.hasOwn(run, way)) return [400];
+      if (typeof way !== "string" || !Object.hasOwn(run, way)) return [400];
       if (way === "http" && (!services[service].http || keep)) return [400];
       if (start !== undefined && !isIn(start, services[service].starts ?? [])) return [400];
       if (!start && !services[service].start) return [400];

@@ -44,7 +44,7 @@ export function start(random = randomBytes(32)) {
   let secret = number(random.toString("hex"));
   const A = power(G, secret);
   const srp = { randomA: A.toString(16) };
-  /** `password` is hex. Gives the key that both sides have, and the proof of it. */
+  /** `password` is hex. Gives the key that both sides have, the proof of it, and the proof `m2` that MitID can answer with. */
   const prove = ({ password, salt, randomB, id }) => {
     if (secret === null) throw new Error("the secret has been used");
     hex(salt, "salt", 1_024);
@@ -57,7 +57,8 @@ export function start(random = randomBytes(32)) {
     const key = sha256(String(power(base, secret + u * x)));
     secret = null;
     const group = number(sha256(String(N))) ^ number(sha256(String(G)));
-    return { key, m1: sha256(`${group}${sha256(id)}${salt}${A}${B}${key}`) };
+    const m1 = sha256(`${group}${sha256(id)}${salt}${A}${B}${key}`);
+    return { key, m1, m2: sha256(`${A}${number(m1)}${key}`) };
   };
   Object.defineProperty(srp, "prove", { value: prove });
   return srp;
@@ -81,8 +82,8 @@ export function context(step, session) {
 const sign = (secret, about) => createHmac("sha256", createHash("sha256").update(secret).digest()).update(about).digest("hex");
 
 export function codeProof(srp, { code, salt, randomB, step, session }) {
-  const { key, m1 } = srp.prove({ password: Buffer.from(step.flowKey, "utf8").toString("hex"), salt, randomB, id: step.id });
-  return { m1, flowValueProof: sign(`OTP${code}${key}`, context(step, session)) };
+  const { key, m1, m2 } = srp.prove({ password: Buffer.from(step.flowKey, "utf8").toString("hex"), salt, randomB, id: step.id });
+  return { m1, m2, flowValueProof: sign(`OTP${code}${key}`, context(step, session)) };
 }
 
 export function hashPassword(password, salt) {
@@ -91,6 +92,6 @@ export function hashPassword(password, salt) {
 }
 
 export function passwordProof(srp, { password, passwordSalt, salt, randomB, step, session }) {
-  const { key, m1 } = srp.prove({ password: hashPassword(password, passwordSalt), salt, randomB, id: step.id });
-  return { m1, flowValueProof: sign(`flowValues${key}`, context(step, session)) };
+  const { key, m1, m2 } = srp.prove({ password: hashPassword(password, passwordSalt), salt, randomB, id: step.id });
+  return { m1, m2, flowValueProof: sign(`flowValues${key}`, context(step, session)) };
 }

@@ -22,14 +22,14 @@ for (const { name, secret, randomA, randomB, m1, proof } of CODES)
   test(`the proof of a code, ${name}`, () => {
     const srp = start(Buffer.from(secret, "hex"));
     assert.equal(sha256(srp.randomA), randomA);
-    const made = codeProof(srp, { code: "481516", salt: SALT, randomB, step, session });
+    const { m2, ...made } = codeProof(srp, { code: "481516", salt: SALT, randomB, step, session });
     assert.deepEqual(made, { m1, flowValueProof: proof });
   });
 
 test("the proof of a password", () => {
   assert.equal(hashPassword("Opdigtet+kode%ord 9æ", "00ff10"), PASSWORD.hashed);
   const srp = start(Buffer.from(PASSWORD.secret, "hex"));
-  const made = passwordProof(srp, { password: "Opdigtet+kode%ord 9æ", passwordSalt: "00ff10", salt: SALT, randomB: PASSWORD.randomB, step, session });
+  const { m2, ...made } = passwordProof(srp, { password: "Opdigtet+kode%ord 9æ", passwordSalt: "00ff10", salt: SALT, randomB: PASSWORD.randomB, step, session });
   assert.deepEqual(made, { m1: PASSWORD.m1, flowValueProof: PASSWORD.proof });
 });
 

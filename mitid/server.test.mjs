@@ -354,7 +354,7 @@ test("each way to log in is only itself", async () => {
 
 test("a way to log in that is not known, or that the service does not have, is refused", async () => {
   const { call, runs } = await start({ browser: {} });
-  for (const more of [{ method: "automatic" }, { method: "toString" }, { method: null }, { method: "http", keep: true }, { service: "nordea", method: "http", start: "https://enablebanking.com/x" }])
+  for (const more of [{ method: "automatic" }, { method: "toString" }, { method: null }, { method: ["http"] }, { method: "http", keep: true }, { service: "nordea", method: "http", start: "https://enablebanking.com/x" }])
     assert.equal((await call("POST", "/login", { service: "sundhed", ...more })).status, 400, JSON.stringify(more));
   assert.equal(runs.length, 0);
 });

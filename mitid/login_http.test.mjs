@@ -36,6 +36,7 @@ test("user ID, code, password, and logged off again", async () => {
   assert.deepEqual([site.session, site.tokens, site.passwords], [false, 1, 1]);
   assert.ok(result.times.ready <= result.times.loggedIn);
   assert.deepEqual(Object.keys(result.programs), ["APP", "TOKEN", "PASSWORD"]);
+  assert.deepEqual(result.combinations, ["S1 Kodeviser", "S3 App"]);
 });
 
 test("a refused code can be typed again, at most twice, and the password is not sent", async () => {
@@ -62,18 +63,20 @@ test("it is not asked for a code before MitID is ready for one", async () => {
 });
 
 test("what MitID refuses, or answers in a way we do not know, stops the login", async () => {
-  for (const [set, reason] of [
+  for (const [set, reason, unexpected] of [
     [{ refusals: { TOTP_INVALID: "authenticator.locked" } }, "locked"],
-    [{ refusals: { TOTP_INVALID: "SOMETHING_NEW" } }, "changed"],
-    [{ randomB: "0" }, "changed"],
-    [{ next: { nextAuthenticator: { authenticatorType: "TOKEN" } } }, "changed"],
+    [{ refusals: { TOTP_INVALID: "SOMETHING_NEW" } }, "changed", "code refused"],
+    [{ randomB: "0" }, "changed", "codetoken-init numbers"],
+    [{ silent: true }, "changed", "password"], // refused without an error. The step must not say that the code was right
+    [{ m2: "wrong" }, "changed", "m2"],
+    [{ next: { nextAuthenticator: { authenticatorType: "TOKEN" } } }, "changed", "authenticatorSessionId"],
     [{ next: { flowCancelled: true } }, "ended_by_mitid"],
-    [{ next: { terms: { title: "secret" } } }, "changed"],
+    [{ next: { terms: { title: "secret" } } }, "changed", "terms"],
   ]) {
     site.close();
     site = Object.assign(await fakeSite(), set);
     const result = await login([WRONG, CODE]);
-    assert.deepEqual([result.reason, site.passwords], [reason, 0], JSON.stringify(set));
+    assert.deepEqual([result.reason, result.unexpected, result.step, site.passwords], [reason, unexpected, "code", 0], JSON.stringify(set));
     assert.ok(site.tokens <= 1);
   }
 });
@@ -85,7 +88,12 @@ test("a redirect to another address stops the login, before and after something 
   delete site.pages["login.nemlog-in.dk/"];
   site.after = "https://www.example.com/borger/";
   const after = await login();
-  assert.deepEqual([after.reason, after.step], ["wrong_address", "home"]);
+  assert.deepEqual([after.reason, after.step, after.expected.host], ["wrong_address", "home", SERVICES.sundhed.allowed]);
+  site.after = "https://www.sundhed.dk/borger/anna-example";
+  site.session = false;
+  site.pages["www.sundhed.dk/borger/anna-example"] = () => ({ to: "https://login.sundhed.dk/anna-example" });
+  const unknown = await login();
+  assert.deepEqual([unknown.reason, unknown.unexpected, unknown.saw.path], ["changed", "way home", "/..."]);
   for (const host of ["other.sundhed.dk", "www.example.com"]) assert.ok(!site.asked.some((one) => one.startsWith(host)));
 });
 
@@ -101,4 +109,20 @@ test("without the home network, and when the person hangs up", async () => {
   const stop = new AbortController();
   const result = await login([CODE], { signal: stop.signal, askForCode: async () => (stop.abort(), null) });
   assert.deepEqual([result.reason, site.tokens], ["cancelled", 0]);
+});
+
+test("MitID's own proof is checked if it sends one", async () => {
+  site.m2 = "right";
+  assert.equal((await login()).ok, true);
+});
+
+test("when the site is down it says so, and a login that worked has still worked", async () => {
+  const check = "www.sundhed.dk/api/login/isloggedin";
+  site.pages[check] = () => ({ html: "", status: site.asked.filter((one) => one === check).length === 1 ? 500 : 200, ...(site.asked.filter((one) => one === check).length > 1 && { html: JSON.stringify({ IsLoggedIn: site.session }) }) });
+  site.pages["www.sundhed.dk/login/unsecure/logout.ashx"] = () => ({ to: "https://www.example.com/" });
+  const result = await login();
+  assert.deepEqual([result.ok, result.loggedOff], [true, false]);
+  site.pages["nemlog-in.mitid.dk/login/mitid/initialize"] = () => ({ html: "", status: 503 });
+  const down = await login();
+  assert.deepEqual([down.reason, down.asked], ["no_page", []]);
 });

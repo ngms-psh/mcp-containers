@@ -29,12 +29,14 @@ function exchange(password, randomA) {
   const u = number(sha256(Buffer.concat([long(A), long(B)])));
   const key = sha256(String(power((A * power(verifier, u)) % N, b)));
   const proof = (id) => sha256(`${number(sha256(String(N))) ^ number(sha256("2"))}${sha256(id)}${salt}${A}${B}${key}`);
-  return { salt, B: B.toString(16), key, proof };
+  const answer = (m1) => sha256(`${A}${number(m1)}${key}`);
+  return { salt, B: B.toString(16), key, proof, answer };
 }
 
 /** `site` has `user`, `password` and `code`. Also `error`, what MitID answers when something is refused, in place of the usual. */
 export function mitidApi(site, { user, password }) {
-  const now = { step: "TOKEN", chosen: false, error: null, key: null };
+  const fresh = { step: "TOKEN", chosen: false, error: null, key: null };
+  const now = { ...fresh };
   Object.assign(site, { combinations: ["S1", "S3"], refusals: {}, tokens: 0, passwords: 0, authorized: false });
   const json = (value, status = 200) => ({ html: JSON.stringify(value), status });
   const authenticator = (type) => ({
@@ -57,6 +59,7 @@ export function mitidApi(site, { user, password }) {
   const refused = (name, number) => ({ errorCode: site.refusals[name] ?? name, message: "Example Person", userMessage: { supportErrorId: number } });
   return {
     "nemlog-in.mitid.dk/login/mitid/initialize": (sent, { cookies }) => {
+      Object.assign(now, fresh);
       const same = sent.SessionStorageActiveSessionUuid === cookies.SessionUuid && sent.SessionStorageActiveChallenge === cookies.Challenge;
       if (!same || !cookies.Challenge || sent.__RequestVerificationToken !== "verification-secret") return json({}, 400);
       const aux = { coreClient: { checksum: Buffer.alloc(32, 9).toString("base64") }, parameters: { authenticationSessionId: AUTHENTICATION } };
@@ -68,11 +71,11 @@ export function mitidApi(site, { user, password }) {
     },
     [`${CORE}/v2/authentication-sessions/${AUTHENTICATION}/next`]: (_, { json: sent }) => {
       if (sent.combinationId === "S1") now.chosen = true;
-      const errors = now.error ? [now.error] : [];
+      const errors = now.error && !site.silent ? [now.error] : [];
       now.error = null;
       if (now.step === "DONE") return json({ errors, nextSessionId: "final-secret" });
       const type = now.step === "TOKEN" && !now.chosen ? "APP" : now.step;
-      return json({ errors, combinations: site.combinations.map((id) => ({ id })), nextAuthenticator: authenticator(type), ...site.next });
+      return json({ errors, combinations: site.combinations.map((id) => ({ id, combinationItems: [{ name: id === "S1" ? "Kodeviser" : "App" }] })), nextAuthenticator: authenticator(type), ...site.next });
     },
     [`www.mitid.dk/mitid-code-token-auth/v1/authenticator-sessions/${CODE_ID}/codetoken-init`]: init(Buffer.from("flow-TOKEN-secret").toString("hex")),
     [`www.mitid.dk/mitid-code-token-auth/v1/authenticator-sessions/${CODE_ID}/codetoken-prove`]: (_, { json: sent }) => {
@@ -82,7 +85,7 @@ export function mitidApi(site, { user, password }) {
         now.error = refused("TOTP_INVALID", "TOK123");
         now.chosen = false;
       }
-      return { html: "", status: 204 };
+      return site.m2 ? json({ m2: { value: site.m2 === "right" ? now.key.answer(sent.m1.value) : "wrong" } }) : { html: "", status: 204 };
     },
     [`www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/${PASSWORD_ID}/init`]: init(pbkdf2Sync(password, Buffer.from(salt, "hex"), 20_000, 32, "sha256").toString("hex"), { pbkdf2Salt: { value: salt } }),
     [`www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/${PASSWORD_ID}/password-prove`]: (_, { json: sent }) => {

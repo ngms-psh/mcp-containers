@@ -49,9 +49,10 @@ const MITID = ["mitid.dk"];
 const NEXT = /\/authentication-sessions\/([^/]+)\/next$/; // where MitID's page asks what the person must do next
 
 export class Stop extends Error {
-  constructor(reason) {
+  /** `unexpected` is the name of what was not as it should be, for the log. */
+  constructor(reason, unexpected) {
     super(reason);
-    this.reason = reason;
+    Object.assign(this, { reason, unexpected });
   }
 }
 

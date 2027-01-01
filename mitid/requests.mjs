@@ -9,6 +9,15 @@ import { within } from "./gate.mjs";
 const MOST = 2_000_000; // bytes of an answer
 const HOPS = 15;
 
+/** The site gave no answer. `code` says why, for the log. */
+export class NoAnswer extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+const noAnswer = (error) => (error instanceof NoAnswer ? error : new NoAnswer(error.code ?? error.name));
+
 /** `gate` is the address of a proxy from gate.mjs. `trust` is only for tests: what else TLS must know. */
 function through(gate, trust) {
   const agent = new https.Agent({ keepAlive: true });
@@ -16,7 +25,7 @@ function through(gate, trust) {
     const { hostname, port } = new URL(gate);
     const ask = http.request({ host: hostname, port, method: "CONNECT", path: `${host}:443` });
     ask.once("connect", ({ statusCode }, socket) => {
-      if (statusCode !== 200) return socket.destroy(), done(new Error("no way there"));
+      if (statusCode !== 200) return socket.destroy(), done(new NoAnswer(`TUNNEL_${statusCode}`));
       const safe = tls.connect({ socket, servername: host, minVersion: "TLSv1.2", ALPNProtocols: ["http/1.1"], ...trust });
       const failed = (error) => done(error);
       safe.once("error", failed);
@@ -29,7 +38,7 @@ function through(gate, trust) {
 }
 
 /** The cookies of one login. They are only in memory. */
-class Cookies {
+export class Cookies {
   #all = [];
 
   keep(url, lines, allowed) {
@@ -106,14 +115,14 @@ export function client({ gate, allowed, may, signal, trust, ms = 20_000 }) {
       const request = https.request(url, { method, agent, headers: sent, signal: stop }, (response) => {
         const parts = [];
         let size = 0;
-        response.on("data", (part) => ((size += part.length) > MOST ? request.destroy(new Error("too long")) : parts.push(part)));
-        response.on("error", reject);
+        response.on("data", (part) => ((size += part.length) > MOST ? request.destroy(new NoAnswer("TOO_LONG")) : parts.push(part)));
+        response.on("error", (error) => reject(noAnswer(error)));
         response.on("end", () => {
           cookies.keep(url, response.headers["set-cookie"] ?? [], allowed);
           resolve({ url, status: response.statusCode, to: response.headers.location, text: Buffer.concat(parts).toString("utf8") });
         });
       });
-      request.on("error", reject);
+      request.on("error", (error) => reject(noAnswer(error)));
       request.end(body);
     });
   }
@@ -132,7 +141,7 @@ export function client({ gate, allowed, may, signal, trust, ms = 20_000 }) {
       if (!form) return answer;
       answer = await ask("POST", form.to, { form: form.fields, headers: { Origin: url.origin } });
     }
-    throw new Error("too many redirects");
+    throw new NoAnswer("TOO_MANY_REDIRECTS");
   }
 
   return {
@@ -140,6 +149,7 @@ export function client({ gate, allowed, may, signal, trust, ms = 20_000 }) {
     follow,
     open: async (address) => follow(await ask("GET", address)),
     cookie: (url, name) => cookies.get(url, name),
+    /** New connections from here on, because one that has not been used for a while may be closed at the other end. */
     close: () => agent.destroy(),
   };
 }
