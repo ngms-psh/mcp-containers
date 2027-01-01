@@ -1,12 +1,19 @@
-# Tests every image. On main they are also published, and the tag main is then the newest that passed.
-# Small updates from Dependabot are merged when the tests pass. The rest wait for a person.
+# A change is tested once. Our own are tested before the merge with .github/images.sh test, so here
+# they are only built, started and published, and only the images that are changed. Updates from
+# Dependabot and pull requests from others are tested here. The small ones from Dependabot are merged
+# when the tests pass, and the rest wait for a person.
 name: Images
 
 on:
   pull_request:
   push:
     branches: [main]
-  workflow_dispatch: # builds and publishes right away. Also started after a merge below
+  workflow_dispatch: # also started after a merge below
+    inputs:
+      all:
+        description: Build and publish all of them again, also those that are not changed
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,118 +22,89 @@ concurrency:
   group: images-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: bash # with pipefail, so a failure before "| tee" counts
+
 jobs:
-  images:
+  test:
+    if: >-
+      github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'dependabot[bot]'
+      || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2 # the commit before is main
+      - id: images
+        run: |
+          changed="$(.github/images.sh changed HEAD^1 | paste -sd ' ')"
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: contains(steps.images.outputs.changed, 'tunnel')
         with:
           go-version-file: tunnel/go.mod
           cache-dependency-path: tunnel/go.sum
-      - run: .github/small_update_test.sh && .github/upstream_changes_test.sh
-      - run: docker build -t tunnel tunnel && docker build -t browser browser && docker build -t groceries groceries && docker build -t mitid mitid && docker build -t enable-banking enable-banking && docker build -t digital-post digital-post
-      - run: sudo sysctl net.ipv4.ip_unprivileged_port_start=53 # the test runs a DNS server
-      - run: test -z "$(gofmt -l .)" && go vet -tags browser . && go test -race -tags browser .
-        working-directory: tunnel
-      - name: Test groceries
-        run: |
-          uv="$(sed -n 's/^FROM \(ghcr.*\) AS build/\1/p' groceries/Dockerfile)"
-          docker run --rm -v "$PWD/groceries:/app:ro" -w /app -e UV_PROJECT_ENVIRONMENT=/tmp/venv \
-            "$uv" uv run --frozen pytest -q -p no:cacheprovider
-          docker run -d --name groceries -p 8080:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLER=x groceries
-          curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8080/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/mcp)" = 401
-      - name: Test the front of the browser
-        run: |
-          docker run --rm -u root -v "$PWD/browser:/tests:ro" --entrypoint sh browser -c 'cd /app/front && cp /tests/*.mjs . && node --test'
-          docker run -d --name front -p 8082:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLERS='{"x": ["browse"]}' browser /app/front/front.mjs
-          curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8082/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8082/mcp)" = 401
-          docker run --rm -e IDENTITY_HEADER=x browser -e 'process.exit(process.env.IDENTITY_HEADER ? 1 : 0)'
-          docker run -d --name browser browser # both programs in it answer
-          docker exec browser node -e '
-            const up = async (url) => { for (;;) try { return (await fetch(url)).status; } catch { await new Promise((again) => setTimeout(again, 500)); } };
-            (async () => { await up("http://127.0.0.1:8931/mcp"); process.exit((await up("http://127.0.0.1:8932/x")) === 404 ? 0 : 1); })()'
-      - name: Test mitid
-        run: |
-          docker run --rm -u root -v "$PWD/mitid:/tests:ro" --entrypoint sh mitid -c 'cp /tests/*.mjs . && node --test'
-          docker run -d --name mitid -p 8081:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLERS='{"x": ["login"]}' mitid
-          curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8081/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8081/login)" = 401
-      - name: Test enable-banking
-        run: |
-          docker run --rm -u root -v "$PWD/enable-banking:/tests:ro" enable-banking \
-            sh -c 'cp -r /tests /tmp/t && cd /tmp/t && npm ci --ignore-scripts && node --test'
-          docker run -d --name enable-banking -p 8083:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLERS='{"x": ["list_accounts"]}' \
-            -e VAULT_URL=https://x.example -e REDIRECT_URL=https://x.example -e PSU_IP=192.0.2.7 enable-banking
-          curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8083/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8083/list_accounts)" = 401
-      - name: Test digital-post
-        run: |
-          docker run --rm -u root -v "$PWD/digital-post:/tests:ro" digital-post \
-            sh -c 'cp -r /tests /tmp/t && cd /tmp/t && npm ci --ignore-scripts && node --test'
-          docker run -d --name digital-post -p 8084:8080 -e TENANT_ID=x -e CLIENT_ID=x -e CALLERS='{"x": ["list_folders"]}' \
-            -e VAULT_URL=https://x.example -e DIGITAL_POST_CLIENT_SECRET=x -e E_BOKS_CLIENT_SECRET=x digital-post
-          curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://localhost:8084/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8084/list_folders)" = 401
-      - name: Save what was tested
-        if: github.ref == 'refs/heads/main'
-        run: docker save tunnel browser groceries mitid enable-banking digital-post | zstd -T0 -q -o images.tar.zst
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.ref == 'refs/heads/main'
-        with:
-          name: images
-          path: images.tar.zst
-          compression-level: 0
-          retention-days: 1
+      - run: .github/small_update_test.sh && .github/upstream_changes_test.sh && .github/images_test.sh
+      - run: sudo sysctl net.ipv4.ip_unprivileged_port_start=53 # the test of the tunnel runs a DNS server
+      - env:
+          CHANGED: ${{ steps.images.outputs.changed }}
+        run: for image in $CHANGED; do .github/images.sh test-built "$image"; done
 
-  # On its own, so nothing that is being tested has a token that can publish.
+  # No tests and no actions but the checkout, for this job has a token that can publish. The code of
+  # the packages only runs inside the containers, which do not get it.
   publish:
-    needs: images
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          name: images
-      - env:
+          persist-credentials: false
+      - id: images
+        env:
           GH_TOKEN: ${{ github.token }}
+          ALL: ${{ inputs.all }}
         run: |
-          zstd -dc images.tar.zst | docker load --quiet
-          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           # An old run that is started again must not move the tag main back.
-          newest="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          # Right after a push, the registry sometimes says that it does not know what it just got.
-          push() {
-            for wait in 5 15 30; do
-              if docker push --quiet "$1"; then return; fi
-              sleep "$wait"
-            done
-            docker push --quiet "$1"
-          }
-          for image in tunnel browser groceries mitid enable-banking digital-post; do
-            name="ghcr.io/$GITHUB_REPOSITORY/$image"
-            docker tag "$image" "$name:$GITHUB_SHA"
-            push "$name:$GITHUB_SHA"
-            docker inspect --format '{{index .RepoDigests 0}}' "$name:$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
-            if [ "$newest" = "$GITHUB_SHA" ]; then
-              docker tag "$image" "$name:main"
-              push "$name:main"
-            fi
-          done
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]; then
+            echo "A newer run publishes this." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$ALL" = true ]; then
+            images="tunnel browser groceries mitid enable-banking digital-post"
+          else
+            images="$(.github/images.sh unpublished | paste -sd ' ')"
+          fi
+          echo "images=$images" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+      - if: steps.images.outputs.images != ''
+        env:
+          IMAGES: ${{ steps.images.outputs.images }}
+        run: |
+          .github/images.sh build $IMAGES
+          .github/images.sh starts $IMAGES
+          # That the browser can't go around the tunnel needs both images, so it is not tested before the merge.
+          if [[ " $IMAGES " == *" tunnel "* || " $IMAGES " == *" browser "* ]]; then
+            sudo sysctl net.ipv4.ip_unprivileged_port_start=53 # the test runs a DNS server
+            .github/images.sh together
+          fi
+      - if: steps.images.outputs.images != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGES: ${{ steps.images.outputs.images }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          .github/images.sh publish $IMAGES | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Runs no code from the pull request and no actions: the script comes from main. An update of an
   # action would change this file, so those are left out before the job starts.
   merge:
-    needs: images
+    needs: test
     if: >-
       github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
