@@ -180,20 +180,20 @@ test("after something was typed, the log has nothing that a page says, and no ne
 
 /** MitID's answer about what comes next, which its page asks for. The order and the names are those of the real one. */
 function asksNext(page, ...answers) {
-  const path = "/mitid-core-client-backend/v2/authentication-sessions/hemmelig-session-id/next";
+  const path = "/mitid-core-client-backend/v2/authentication-sessions/secret-session/next";
   const was = site.parts[page];
   const ask = answers.map((_, i) => `fetch("${path}?${page}=${i}", { method: "POST" });`).join("");
   site.pages[`${MITID}/${{ code: "user", password: "code" }[page]}`] = () => `${was("")}<script>${ask}</script>`;
   const before = site.pages[MITID + path];
   site.pages[MITID + path] = (sent, about) =>
     about.query.has(page)
-      ? JSON.stringify({ errors: [], nextSessionId: "hemmelig-naeste", nextAuthenticator: { authenticatorSessionFlowKey: "hemmelig-flow", authenticatorSessionId: "hemmelig-trin", ...answers[about.query.get(page)] } })
+      ? JSON.stringify({ errors: [], nextSessionId: "secret-next", nextAuthenticator: { authenticatorSessionFlowKey: "secret-flow", authenticatorSessionId: "secret-step", ...answers[about.query.get(page)] } })
       : before(sent, about);
 }
 const HASH = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 test("the log has where MitID's programs for the code and the password are, and nothing else from that answer", async () => {
-  asksNext("code", { authenticatorType: "TOKEN", eafeUrl: "https://www.mitid.dk/code/v1/code.js?session=hemmelig", eafeHash: HASH });
+  asksNext("code", { authenticatorType: "TOKEN", eafeUrl: "https://www.mitid.dk/code/v1/code.js?session=secret", eafeHash: HASH });
   asksNext("password", { authenticatorType: "PASSWORD", eafeUrl: "https://www.mitid.dk/password/v1/password.js", eafeHash: HASH });
   const result = await login();
   assert.equal(result.ok, true);
@@ -201,25 +201,30 @@ test("the log has where MitID's programs for the code and the password are, and 
     TOKEN: { url: "https://www.mitid.dk/code/v1/code.js", hash: HASH },
     PASSWORD: { url: "https://www.mitid.dk/password/v1/password.js", hash: HASH },
   });
-  assert.ok(!JSON.stringify(result).includes("hemmelig"));
+  assert.ok(!JSON.stringify(result).includes("secret"));
 });
 
-test("an address or a hash that is not as MitID's is left out of the log, and the login goes on", async () => {
+test("when MitID's answer is not as expected, the log only says what, and the login goes on", async () => {
   const right = { authenticatorType: "TOKEN", eafeUrl: "https://www.mitid.dk/code.js", eafeHash: HASH };
   const wrong = [
-    { eafeUrl: "https://www.mitid.dk.example/code.js" },
-    { eafeUrl: "http://www.mitid.dk/code.js" },
-    { eafeUrl: `https://www.mitid.dk/${USER}/code.js` },
-    { eafeUrl: "https://www.mitid.dk/hemmelig-session-id/code.js" },
-    { eafeUrl: undefined },
-    { eafeHash: "Example Person" },
-    { eafeHash: undefined },
-    { authenticatorType: "Example Person" },
+    [{ eafeUrl: "https://www.mitid.dk.example/code.js" }, "address"],
+    [{ eafeUrl: "http://www.mitid.dk/code.js" }, "address"],
+    [{ eafeUrl: undefined }, "address", "path"],
+    [{ eafeUrl: `https://www.mitid.dk/${USER}/code.js` }, "path"],
+    [{ eafeUrl: "https://www.mitid.dk/secret-session/code.js" }, "path"],
+    [{ eafeUrl: "https://www.mitid.dk/secret-flow/code.js" }, "path"],
+    [{ eafeHash: "Example Person" }, "hash"],
+    [{ eafeHash: undefined }, "hash"],
+    [{ authenticatorType: "Example Person" }, "type"],
   ];
-  asksNext("code", ...wrong.map((one) => ({ ...right, ...one })));
+  const names = wrong.map((_, i) => `STEP_${"ABCDEFGHI"[i]}`);
+  asksNext("code", ...wrong.map(([one], i) => ({ ...right, authenticatorType: names[i], ...one })));
   const result = await login();
-  assert.deepEqual([result.ok, result.programs], [true, undefined]);
-  assert.equal(site.asked.filter((address) => address.endsWith("/next")).length, wrong.length);
+  assert.equal(result.ok, true);
+  for (const [i, [, ...unexpected]] of wrong.entries()) {
+    assert.deepEqual(result.programs[unexpected[0] === "type" ? "unknown" : names[i]].unexpected, unexpected);
+  }
+  assert.ok(!/secret|example|www/i.test(JSON.stringify(result.programs)));
 });
 
 test("the rest of the code is not typed when the page goes to another address", async () => {

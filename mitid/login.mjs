@@ -3,7 +3,7 @@
 // The page is read before every step. If it is not what we expect, the login stops, and it never
 // tries to get around MitID. What the page says and what the browser reports as errors can hold
 // what was typed, so neither leaves this file. Only a reason, a step, MitID's own words and, when it stops, what was
-// expected and what was seen do, and `seen` makes sure that nothing private is in that.
+// expected and what was seen do, and where MitID's own programs are. `seen` and `program` make sure that nothing private is in that.
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
 
@@ -40,6 +40,7 @@ const WRONG = /forkert|ugyldig|ikke korrekt|ikke gyldig|findes ikke|prøv igen/i
 const TEXT = 'input:not([type]), input[type="text"], input[type="tel"], input[type="number"]';
 const PASSWORD = 'input[type="password"]';
 
+const MITID = ["mitid.dk"];
 const NEXT = /\/authentication-sessions\/([^/]+)\/next$/; // where MitID's page asks what the person must do next
 
 class Stop extends Error {
@@ -97,18 +98,28 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
 
 /**
  * Where MitID's own program for a step is, such as the one for the code, and its checksum. They are for the log, so that
- * the program can be read. Null for any other answer, and when something is not as it should be.
+ * the program can be read. When something is not as it should be, it only says what, so nothing private is in it.
  */
 async function program(response, secrets) {
   const from = new URL(response.url());
   const session = NEXT.exec(from.pathname)?.[1];
-  if (!session || !isHttps(from.href) || !within(from.hostname, ["mitid.dk"])) return null;
-  const { authenticatorType: type, eafeUrl, eafeHash: hash } = (await response.json()).nextAuthenticator;
-  const { protocol, hostname, origin, pathname } = new URL(eafeUrl);
-  const ours = protocol === "https:" && within(hostname, ["mitid.dk"]) && pathname.length <= 200;
-  const secret = [...secrets, session].some((value) => decodeURIComponent(pathname).toLowerCase().includes(value.toLowerCase()));
-  if (!ours || secret || !/^[A-Z_]{1,30}$/.test(type) || !/^[A-Za-z0-9+/_-]{43}=?$/.test(hash)) return null;
-  return { [type]: { url: origin + pathname, hash } };
+  if (!session || !isHttps(from.href) || !within(from.hostname, MITID)) return null;
+  const answer = await response.json().catch(() => null);
+  if (!answer) return { unknown: { unexpected: ["answer"] } };
+  const next = answer.nextAuthenticator;
+  if (!next) return null; // there is no next step
+  const { authenticatorType: type, eafeUrl, eafeHash: hash } = next;
+  const url = URL.canParse(eafeUrl) ? new URL(eafeUrl) : null;
+  const path = url?.pathname.toLowerCase();
+  const ids = [session, answer.nextSessionId, next.authenticatorSessionId, next.authenticatorSessionFlowKey];
+  const is = {
+    type: /^[A-Z_]{1,30}$/.test(type),
+    address: Boolean(url) && isHttps(url.href) && within(url.hostname, MITID),
+    path: Boolean(url) && path.length <= 200 && ![...secrets, ...ids].some((one) => one && path.includes(encodeURI(one).toLowerCase())),
+    hash: /^[A-Za-z0-9+/_-]{43}=?$/.test(hash),
+  };
+  const unexpected = Object.keys(is).filter((name) => !is[name]);
+  return { [is.type ? type : "unknown"]: unexpected.length ? { unexpected, hashLength: hash?.length } : { url: url.origin + url.pathname, hash } };
 }
 
 /**
@@ -181,7 +192,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     if (!onMitid()) return false;
     if (frame === page.mainFrame()) return true;
     const url = frame.url();
-    const own = ["", "about:blank", "about:srcdoc"].includes(url) || (isHttps(url) && within(new URL(url).hostname, ["mitid.dk"]));
+    const own = ["", "about:blank", "about:srcdoc"].includes(url) || (isHttps(url) && within(new URL(url).hostname, MITID));
     return own && Boolean(frame.parentFrame()) && ownFrame(frame.parentFrame());
   };
   const frames = () => page.frames().filter(ownFrame);
