@@ -67,7 +67,7 @@ When it goes wrong, the answer is `{"error": "..."}`, sometimes with `bank`. `40
 
 ## BankMCP
 
-`bankmcp` has code from [BankMCP](https://github.com/noskillish/bankmcp) 0.1.17, and the top of each file says what we have changed. `parity.test.mjs` asks the same made-up bank through BankMCP itself and through this, and every field of BankMCP must be the same here. BankMCP is only installed for that test and is not in the image. Once a week `.github/bankmcp_changes.sh` looks for new commits in it and makes an issue if its code has changed. Read what has changed before taking a new version.
+`bankmcp` has code from [BankMCP](https://github.com/noskillish/bankmcp) 0.1.17, and the top of each file says what we have changed. `parity.test.mjs` asks the same made-up bank through BankMCP itself and through this, and every field of BankMCP must be the same here. BankMCP is only installed for that test and is not in the image. Once a week `.github/upstream_changes.sh` looks for new commits in it and makes an issue if its code has changed. Read what has changed before taking a new version.
 
 ## Tests
 
