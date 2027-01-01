@@ -33,12 +33,14 @@ export const REASONS = {
 // The same for everyone, so they can be in the log. They show how far a login came.
 const WORDS = ["bruger-id", "engangskode", "kodeviser", "adgangskode", "fortsæt", "godkend", "vælg", "skift",
   "identifikationsmiddel", "qr", "forkert", "udløbet", "spærret", "allerede logget ind"]; // prettier-ignore
+const LOCKED_NOW = /\b(er|blevet)\s+(\S+\s+)?(spærret|blokeret)/i; // and not that it will be after more wrong ones
 const QR = /\bqr\b/i;
 const LOCKED = /spærret|blokeret/i;
 const EXPIRED = /udløbet|for gammel/i;
 const WRONG = /forkert|ugyldig|ikke korrekt|ikke gyldig|findes ikke|prøv igen/i;
 const TEXT = 'input:not([type]), input[type="text"], input[type="tel"], input[type="number"]';
 const PASSWORD = 'input[type="password"]';
+const BOX = ".mitid-notification__content";
 const RETRY = "#mitid-retry-button"; // what MitID shows after an error when one may try again. There is no field until it is pressed
 
 const MITID = ["mitid.dk"];
@@ -97,15 +99,27 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
   }
 }
 
+/** What MitID answers when its page asks for the next step, or null for anything else. */
+async function nextStep(response) {
+  const url = new URL(response.url());
+  const session = NEXT.exec(url.pathname)?.[1];
+  if (!session || !isHttps(url.href) || !within(url.hostname, MITID)) return null;
+  return { session, answer: await response.json().catch(() => null) };
+}
+
+/** MitID's own code and number for an error, which are the same for everyone. */
+function errorOf({ answer }) {
+  const error = answer?.errors?.[0];
+  if (!error) return null;
+  const known = (value) => (typeof value === "string" && /^[A-Za-z0-9_.]{1,60}$/.test(value) ? value : "unexpected");
+  return { code: known(error.errorCode), number: known(error.userMessage?.supportErrorId) };
+}
+
 /**
  * Where MitID's own program for a step is, such as the one for the code, and its checksum. They are for the log, so that
  * the program can be read. When something is not as it should be, it only says what, so nothing private is in it.
  */
-async function program(response, secrets) {
-  const from = new URL(response.url());
-  const session = NEXT.exec(from.pathname)?.[1];
-  if (!session || !isHttps(from.href) || !within(from.hostname, MITID)) return null;
-  const answer = await response.json().catch(() => null);
+function program({ session, answer }, secrets) {
   if (!answer) return { unknown: { unexpected: ["answer"] } };
   const next = answer.nextAuthenticator;
   if (!next) return null; // there is no next step
@@ -140,9 +154,7 @@ async function seen(page, { url, typed, known, secrets }) {
   const each = async (selector, tell) => (await Promise.all(page.frames().map((frame) => frame.locator(selector).evaluateAll(tell).catch(() => [])))).flat(); // prettier-ignore
   const classes = await each('[class*="mitid-"]:visible', (all) => all.flatMap((one) => [...one.classList]));
   const fields = await each("input:visible", (all) => all.map((one) => `${one.type}${self === top ? "" : " in a frame"}`));
-  const numbers = await each(".mitid-notification__support:visible", (all) => all.map((one) => one.textContent.replace(/[()\s]/g, "")));
-  const message = numbers.find((one) => /^[A-Z]{2,6}\d{2,6}$/.test(one)); // MitID's own number for what the page says
-  return { host: hostname, path, ...(message && { message }), parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), fields: fields.slice(0, 12) };
+  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), fields: fields.slice(0, 12) };
 }
 
 async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
@@ -171,10 +183,14 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
       for (const part of new URL(going).pathname.split("/")) known.add(part);
     }
   });
-  page.on("response", async (response) => {
-    const found = await program(response, Object.values(credentials)).catch(() => null);
+  let lastError = null; // from MitID, about what was typed last
+  const learn = (step) => {
+    lastError = errorOf(step);
+    if (lastError) report.errors = [...(report.errors ?? []), lastError];
+    const found = program(step, Object.values(credentials));
     if (found) report.programs = { ...report.programs, ...found };
-  });
+  };
+  page.on("response", (response) => nextStep(response).then((step) => step && learn(step)).catch(() => {})); // it is mostly for the log, so the login goes on
   const failed = () => page.url().startsWith("chrome-error:");
   const refused = () => Boolean(strayed) || (failed() && !within(new URL(going).hostname, service.allowed));
   onPage(async () => {
@@ -248,6 +264,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
       inside = (await field?.ownerFrame().catch(() => null)) ?? inside;
       if (strayed || !ownFrame(inside)) throw new Stop("wrong_address");
       typed = true;
+      lastError = null;
       if (!(await field?.fill(part).then(() => true, () => false))) throw new Stop(onMitid() ? "changed" : "wrong_address"); // prettier-ignore
     }
     // The page may go on by itself after the last digit.
@@ -283,11 +300,25 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   }
 
   const mayRetry = async () => onMitid() && page.locator(RETRY).isVisible().catch(() => false);
+  /** What was refused, when MitID shows a box with a button in place of the field. Null when it is about something else. */
+  async function refusedInBox() {
+    if (!(await mayRetry())) return null;
+    const box = await page.locator(BOX).first().innerText({ timeout: 1_000 }).catch(() => "");
+    const { code } = lastError ?? {};
+    if (LOCKED_NOW.test(box)) return "locked";
+    const wrong = WRONG.test(box) || EXPIRED.test(box);
+    if (code === "PASSWORD_INVALID" || (code !== "TOTP_INVALID" && wrong && /adgangskode/i.test(box))) return "wrong_password";
+    if (code === "TOTP_INVALID" || (wrong && /engangskode|kodeviser/i.test(box))) return EXPIRED.test(box) ? "expired_code" : "wrong_code";
+    return null;
+  }
   let retried = 0;
+  /** Presses the button that MitID shows after a refused code, and waits for the field. */
   async function retry() {
-    if (Date.now() - retried < againMs || !(await mayRetry())) return;
-    await page.locator(RETRY).click({ timeout: 2_000 }).catch(() => {});
+    if (Date.now() - retried < againMs) return true;
+    if (!(await mayRetry())) return false;
     retried = Date.now();
+    await page.locator(RETRY).click({ timeout: 2_000 }).catch(() => {});
+    return true;
   }
 
   /** Why MitID wants the code again. An old message can still be there just after a new code. */
@@ -297,8 +328,8 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     return async (said) => {
       const reason = EXPIRED.test(said) ? "expired_code" : WRONG.test(said) ? "wrong_code" : null;
       if (!reason) gone = true;
-      // The text can warn about a lock. It is not one when one may try again.
-      if (reason && (await mayRetry())) return { again: reason };
+      const boxed = await refusedInBox();
+      if (boxed) return { again: boxed };
       if (!reason || !(gone || Date.now() - sent > 4_000) || !(await codeField(said))) return null;
       return { again: LOCKED.test(said) ? "locked" : reason };
     };
@@ -330,8 +361,8 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     empty = 0;
     let fields = await wait([
       codeField,
-      retry,
       async (said) => {
+        if (attempt > 1 && (await retry())) return;
         if (!(await userField(said))) await chooseCodeDisplay(said);
         else if (WRONG.test(said)) throw new Stop("wrong_user");
       },
@@ -352,7 +383,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
       report.step = "password";
       await enter(await passwordField(await text()), credentials.password, /godkend|fortsæt/i);
       next = await wait(
-        [async (said) => WRONG.test(said) && !/engangskode/i.test(said) && (await mayRetry()) && { again: "wrong_password" }, again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }],
+        [again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }],
         () => atHome() && {},
       );
     }

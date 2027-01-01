@@ -17,6 +17,7 @@ export const APP = "eboksdk://ngdpoidc/callback?code=hemmelig-engangskode&state=
 const HIDDEN = "<input type=text style=visibility:hidden>";
 export const STOP = "https://app.example/bank";
 const MITID = "https://nemlog-in.mitid.dk";
+export const NEXT = "/mitid-core-client-backend/v2/authentication-sessions/secret-session/next";
 
 export async function fakeSite() {
   const site = {
@@ -51,7 +52,17 @@ export async function fakeSite() {
     "Tryk på din kodeviser";
   const password = (error) => inFrame("Adgangskode", passwordForm(error));
   const passwordForm = (error) => form("/password", "ADGANGSKODE", "<input name=password type=password>", "GODKEND", error);
+  // What MitID's own program shows after an error: a box and a button, and no field until the button is pressed.
+  // The words are made up. The names of the parts are the real ones.
+  const box = (text, code, button = true) => {
+    const shown = `<div class="mitid-notification__content mitid-notification--error" role=alert><p class=mitid-notification__message>${text}</p></div>
+      ${button ? `<button id=mitid-retry-button onclick="location='/igen'">Prøv igen</button>` : ""}`;
+    return `${top()}<h2 class=mitid-core-authenticator__header>Engangskode</h2><div id=box></div><a href=/skift>Skift MitID identifikationsmiddel</a>
+      <script>fetch("${NEXT}?error=${code}", { method: "POST" }).then((answer) => answer.text()).then(() => (document.getElementById("box").innerHTML = ${JSON.stringify(shown)}))</script>`;
+  };
   const page = {
+    "nemlog-in.mitid.dk/igen": () => code(""),
+    [`nemlog-in.mitid.dk${NEXT}`]: (_, { query }) => JSON.stringify({ errors: [{ errorCode: query.get("error"), message: "Example Person", userMessage: { supportErrorId: "TOK123" } }] }),
     "www.sundhed.dk/login/unsecure/logon.ashx": () => ({ to: "https://login.nemlog-in.dk/" }),
     "login.nemlog-in.dk/": () => ({ to: `${MITID}/login/mitid` }),
     // The button is at MitID's own address, on a page that does not say which site the login is to.
@@ -151,7 +162,7 @@ export async function fakeSite() {
   });
   for (const server of [web, tunnel]) await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
   return Object.assign(site, {
-    parts: { user, code, password, top, codeForm, passwordForm },
+    parts: { user, code, password, box, top, codeForm, passwordForm },
     tunnel: `http://127.0.0.1:${tunnel.address().port}`,
     close() {
       for (const server of [web, tunnel]) server.close(), server.closeAllConnections();
