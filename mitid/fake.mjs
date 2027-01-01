@@ -68,7 +68,7 @@ export async function fakeSite() {
     // The person is only logged in with the cookie. The page also shows what the browser remembers.
     "www.sundhed.dk/borger/min-side/": (_, { cookie }) => ({
       ...(!cookie && { cookie: `sid=${SID}; HttpOnly; Secure; Path=/` }),
-      html: `<h1>Min side</h1>Hemmelig-medicin <a href=/af>Log af</a><a href=/medicin>Medicinkort</a><p id=has></p><script>
+      html: `<h1>Min side</h1>Hemmelig-medicin <a href=/>Min Side / Log af</a><a href=/medicin>Medicinkort</a><p id=has></p><script>
         const open = indexedDB.open("x");
         open.onupgradeneeded = () => open.result.createObjectStore("s");
         open.onsuccess = () => {
@@ -80,11 +80,13 @@ export async function fakeSite() {
         };</script>`,
     }),
     "www.sundhed.dk/medicin": (_, { cookie }) => (cookie ? "<h1>Medicinkort</h1><a href=https://www.example.com/>Andet sted</a>" : "<h1>Log ind</h1>"),
-    "www.sundhed.dk/af": () => {
+    "www.sundhed.dk/login/unsecure/logout.ashx": () => ({ to: "https://login.sundhed.dk/Auth/Logout" }),
+    "login.sundhed.dk/Auth/Logout": () => {
       if (site.logsOff) site.session = false;
-      return "<h1>Du er logget af</h1>";
+      return { to: "https://www.sundhed.dk/service/logget-af-sundheddk/" };
     },
-    "www.sundhed.dk/api/login/isloggedin": (_, { cookie, moved }) => JSON.stringify({ IsLoggedIn: site.session && cookie && (site.moves || !moved) }),
+    "www.sundhed.dk/service/logget-af-sundheddk/": () => "<h1>Du er logget af</h1>",
+    "www.sundhed.dk/api/login/isloggedin": (_, { cookie, moved }) => JSON.stringify({ IsLoggedIn: Boolean(site.session && cookie && (site.moves || !moved)) }),
     // A login that ends at an address of an app, which a browser cannot open.
     "gateway.digitalpost.dk/auth/oauth/authorize": () => ({ to: "https://login.nemlog-in.dk/" }),
     "gateway.digitalpost.dk/auth/callback": () => ({ to: APP }),

@@ -202,7 +202,7 @@ test("something that is not a login is refused", async () => {
   const { front, json } = await start();
   const good = { allowed: ["sundhed.dk"], address: "https://www.sundhed.dk/", state: { cookies: [], origins: [] }, session: {} };
   for (const wrong of [{ allowed: [] }, { allowed: ["dk"] }, { allowed: "sundhed.dk" }, { address: "https://www.example.com/" }, { address: "http://www.sundhed.dk/" },
-    { state: "/etc/passwd" }, { session: null }, { check: { path: "https://example.com/", field: "x" } }, { logOff: "Log af" }, { stop: "https://www.sundhed.dk/x" }]) {
+    { state: "/etc/passwd" }, { session: null }, { check: { path: "https://example.com/", field: "x" } }, { logOff: "//www.example.com/" }, { stop: "https://www.sundhed.dk/x" }]) {
     assert.equal((await json(`${front}/login`, "POST", { ...good, ...wrong }, { authorization: "Bearer mitid" })).status, 400, JSON.stringify(wrong));
   } // prettier-ignore
 });

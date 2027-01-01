@@ -319,6 +319,11 @@ test("it works, but could not log off", async () => {
   assert.deepEqual([result.ok, result.loggedOff], [true, false]);
 });
 
+test("an error when logging off is not taken for being logged off", async () => {
+  site.pages["login.sundhed.dk/Auth/Logout"] = () => "<h1>Fejl</h1>";
+  assert.equal((await login()).loggedOff, false);
+});
+
 test("someone stops it while it waits for the code", async () => {
   const stop = new AbortController();
   const result = await login([], { signal: stop.signal, askForCode: async () => (stop.abort(), CODE) });
