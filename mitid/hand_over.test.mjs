@@ -114,6 +114,31 @@ test("the login goes on in the other browser, with everything it had", async () 
   nothingLeaked();
 });
 
+test("the medicine card is read, and only the names of its fields are logged", async () => {
+  const { login, front, held, json } = await start();
+  const { held: id } = await login({ service: "sundhed", keep: true });
+  const get = (what, token = "server") => json(`${front}/login/${id}/${what}`, "GET", undefined, { authorization: `Bearer ${token}` });
+  const found = await get("read/medicine_card");
+  assert.deepEqual(found, { status: 200, data: [{ Drug: "Hemmelig-medicin", Dosage: { Text: "1 tablet" } }] });
+  const told = log.map((line) => JSON.parse(line)).find(({ read }) => read);
+  assert.deepEqual([told.read, told.items, told.fields], ["medicine_card", 1, ["Drug", "Dosage", "Dosage.Text"]]);
+  for (const secret of ["Hemmelig", "tablet", "made-here", SID]) assert.ok(!log.join().includes(secret), secret);
+
+  site.card = "<h1>Fejl</h1>";
+  assert.equal((await get("read/medicine_card")).error, "not_json");
+  for (const what of ["read/other", "read/medicine_card/x", "read/"]) assert.equal((await get(what)).status, 404, what);
+  assert.equal((await get("read/medicine_card", "mitid")).status, 403);
+  assert.equal((await held(id, "DELETE")).logged_off, true);
+  assert.equal((await get("read/medicine_card")).status, 404);
+});
+
+test("another site's login can't read the medicine card", async () => {
+  const { login, front, json } = await start();
+  const { held: id } = await login({ service: "bank", keep: true, start: "https://consent.bank.example/start" });
+  const answer = await json(`${front}/login/${id}/read/medicine_card`, "GET", undefined, { authorization: "Bearer server" });
+  assert.equal(answer.status, 404);
+});
+
 test("the open login only reaches the site's own addresses", async () => {
   const { login, mcp } = await start();
   const use = await mcp((await login({ service: "sundhed", keep: true })).held);

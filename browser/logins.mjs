@@ -6,6 +6,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
+import { fields, read, READS } from "./reads.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
 
 const IDLE_MS = 180_000; // nobody uses it. Shorter than the app stays on without calls
@@ -136,6 +137,26 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     if (!transport.sessionId) await transport.close(); // it did not begin with initialize
   }
 
+  /** In a page of its own, so the one that others click in stays where it is. */
+  async function readWith(login, name) {
+    const began = Date.now();
+    let found = { error: "failed" };
+    login.busy++;
+    const page = await login.pages.newPage().catch(() => null);
+    try {
+      if (page) found = await read(page, READS[name], waitMs);
+    } catch {
+      // Never why, because it can hold an address.
+    } finally {
+      await page?.close().catch(() => {});
+      login.busy--;
+      login.used = Date.now();
+    }
+    const { data, ...rest } = found;
+    log(JSON.stringify({ read: name, ...rest, items: Array.isArray(data) ? data.length : undefined, fields: fields(data), ms: Date.now() - began, correlation_id: login.correlation }));
+    return found;
+  }
+
   async function answer(request, response) {
     const [, id, what, ...more] = request.url.split("/");
     const reply = (status, data) => {
@@ -161,7 +182,12 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
       return reply(200, { id: await next(() => open(given, correlationId(request))) });
     }
     const login = now;
-    if (!login || login.id !== id || more.length) return reply(404);
+    if (!login || login.id !== id) return reply(404);
+    if (what === "read" && more.length === 1 && request.method === "GET") {
+      const known = Object.hasOwn(READS, more[0]) && within(READS[more[0]].host, login.given.allowed);
+      return known ? reply(200, await readWith(login, more[0])) : reply(404);
+    }
+    if (more.length) return reply(404);
     if (what === "mcp") return mcp(login, request, response);
     if (what === undefined && request.method === "GET") return reply(200, { stopped: login.stopped });
     if (what === undefined && request.method === "DELETE") return reply(200, { logged_off: await next(() => close(login, "done")) });
