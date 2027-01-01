@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 
 import httpx
@@ -125,6 +126,13 @@ class Logins:
         return self._token
 
 
+def correlation_id(request: Request) -> str | None:
+    """The random ID of the phone call that the caller is in, so that one search finds all that was
+    logged about it."""
+    given = request.headers.get("X-Correlation-Id", "")
+    return given if re.fullmatch("[a-z]{10}", given) else None
+
+
 def web(logins: Logins, access: Access):
     """The web app. Every request stands alone, so the container may be turned off at any time."""
     for tool in [t.name for t in mcp._tool_manager.list_tools()]:
@@ -159,7 +167,23 @@ def web(logins: Logins, access: Access):
                 log.error("The login could not be read: %s", type(exc).__name__)
                 await PlainTextResponse("", 503)(scope, receive, send)
                 return
-        await inner(scope, receive, send)
+        if scope["type"] != "http" or scope["path"] == "/health":
+            await inner(scope, receive, send)
+            return
+        began, status = time.monotonic(), 0
+
+        async def answer(message):
+            nonlocal status
+            status = message.get("status", status)
+            await send(message)
+
+        try:
+            await inner(scope, receive, answer)
+        finally:
+            line = {"call": scope["path"], "status": status}
+            line["ms"] = round((time.monotonic() - began) * 1000)
+            line["correlation_id"] = correlation_id(Request(scope))
+            log.info(json.dumps(line))
 
     return outer
 

@@ -136,7 +136,7 @@ def test_without_a_login_there_is_none(vault, gone):
     assert not stores.has_login("bilkatogo")
 
 
-def test_only_our_tools_over_http(vault):
+def test_only_our_tools_over_http(vault, caplog):
     async def run():
         outer = server.web(logins(vault), access(Entra()))
         headers = {
@@ -151,7 +151,11 @@ def test_only_our_tools_over_http(vault):
             assert (await http.get("/health")).text == "ok"
             assert vault.asked == 0
             vault.save("first")
+            headers["X-Correlation-Id"] = "bcdfghjkmn"
+            caplog.set_level("INFO", "groceries")
             answer = await http.post("/mcp", json=ASK, headers=headers)
+            line = json.loads(caplog.messages[-1])
+            assert (line["status"], line["correlation_id"]) == (200, "bcdfghjkmn")
             assert {t["name"] for t in answer.json()["result"]["tools"]} == server.TOOLS
             vault.status = 500
             server.AGAIN = 0

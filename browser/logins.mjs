@@ -39,6 +39,9 @@ async function restore(page, address, session) {
   await page.unroute(`${origin}/**`, blank);
 }
 
+/** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
+const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
+
 export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, waitMs = WAIT_MS, launch = {}, context = {} }) {
   const core = createRequire(import.meta.url);
   const { tools } = core("playwright-core/lib/coreBundle");
@@ -48,7 +51,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
   let queue = Promise.resolve(); // one is opened or closed at a time
   const next = (work) => (queue = queue.then(work, work));
 
-  async function open(given) {
+  async function open(given, correlation) {
     if (stopping) return null;
     if (now) await close(now, "another");
     const gate = await openGate(given.allowed, tunnel);
@@ -58,7 +61,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     try {
       browser = await chromium.launch({ channel: "chromium", args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"], ...launch, proxy: { server: gate.address } });
       const pages = await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context, storageState: given.state });
-      const login = { id: randomUUID(), given, gate, files, browser, pages, mcp: new Map(), busy: 0, stopped: null };
+      const login = { id: randomUUID(), correlation, given, gate, files, browser, pages, mcp: new Map(), busy: 0, stopped: null };
       // Where the site sends the person when all is done. The gate does not let the browser go there.
       const stop = given.stop && new URL(given.stop);
       pages.on("request", (request) => {
@@ -98,7 +101,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     await login.browser.close().catch(() => {});
     login.gate.close();
     await rm(login.files, { recursive: true, force: true });
-    log(JSON.stringify({ login: "closed", why, logged_off: off, seconds: Math.round((Date.now() - login.began) / 1_000) }));
+    log(JSON.stringify({ login: "closed", why, logged_off: off, seconds: Math.round((Date.now() - login.began) / 1_000), correlation_id: login.correlation }));
     return off;
   }
 
@@ -155,7 +158,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
       } catch {
         return reply(400);
       }
-      return reply(200, { id: await next(() => open(given)) });
+      return reply(200, { id: await next(() => open(given, correlationId(request))) });
     }
     const login = now;
     if (!login || login.id !== id || more.length) return reply(404);

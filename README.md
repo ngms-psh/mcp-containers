@@ -26,6 +26,10 @@ Dependabot looks for new versions once a week. An npm package must be seven days
 
 The tag `main` is always the newest image that passed, and it is deployed without anyone looking at it first. A change here must therefore work with the programs that already use the container.
 
+## One ID through all the logs
+
+Send `X-Correlation-Id` with ten random lowercase letters to any of the apps but `tunnel`, and it is in the log line of the call as `correlation_id`. `mitid` sends it on to `browser` and `digital-post`. Then one search finds all that happened in one phone call. Anything else in the header is left out.
+
 ## This repository is public
 
 Never commit any of these, and never build them into an image or print them in a build log:

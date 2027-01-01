@@ -14,6 +14,9 @@ import { keyVault } from "./vault.mjs";
 const MOST = 10_000; // characters in a call
 const KEPT = 60; // seconds that mailboxes and folders are used again
 
+/** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
+const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
+
 /** `store` is the key vault, and `secrets` are those of the e-Boks app. */
 export function createServer({ may, store, secrets, fetch = globalThis.fetch, timeoutMs = 10_000, waitMs = 400, now = Date.now, log = console.log }) {
   const asks = requests({ fetch, timeoutMs, waitMs });
@@ -154,7 +157,7 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
       else [status, data, cause] = [500, { error: "failed" }, error.name];
     }
     send(status, data);
-    log(JSON.stringify({ call: name, status, error: data.error, cause, ...(Object.keys(notes).length && { sources: notes }), ms: now() - began }));
+    log(JSON.stringify({ call: name, status, error: data.error, cause, ...(Object.keys(notes).length && { sources: notes }), ms: now() - began, correlation_id: correlationId(request) }));
   });
 }
 

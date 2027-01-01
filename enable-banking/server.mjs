@@ -17,6 +17,9 @@ const DAY = 86_400; // seconds
 const CONSENT = 180 * DAY; // the longest a bank may give
 const WRONG_PERIOD = new Set(["WRONG_TRANSACTIONS_PERIOD", "WRONG_DATE_INTERVAL", "DATE_FROM_IN_FUTURE"]);
 
+/** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
+const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
+
 /** `store` is the key vault: `sign`, `read` and `write`. */
 export function createServer({ may, store, base = "https://api.enablebanking.com", redirectUrl, psuIp, timeoutMs, log = console.log }) {
   let state; // as it is in the key vault. Only this program writes it
@@ -376,7 +379,7 @@ export function createServer({ may, store, base = "https://api.enablebanking.com
       else [status, data, cause] = [500, { error: "failed" }, error.name];
     }
     send(status, data);
-    log(JSON.stringify({ call: name, status, error: data.error, cause, ms: Date.now() - began }));
+    log(JSON.stringify({ call: name, status, error: data.error, cause, ms: Date.now() - began, correlation_id: correlationId(request) }));
   });
 }
 
