@@ -85,6 +85,22 @@ export async function fakeSite() {
     "www.sundhed.dk/borger/min-side/min-sundhedsjournal/medicinkortet/": () => `<script>fetch("/app/medicinkort2borger/api/v1/ordinations/overview/", { headers: { "x-page": "made-here" } })</script>`,
     "www.sundhed.dk/app/medicinkort2borger/api/v1/ordinations/overview/": () => "{}",
     "www.sundhed.dk/app/medicinkort2borger/api/v1/ordinations/": (_, { cookie, headers }) => (cookie && headers["x-page"] === "made-here" ? site.card : "<h1>Log ind</h1>"),
+    ...Object.fromEntries(
+      [
+        ["medicinkortet", "medicinkort2borger", "prescriptions/", "connected"],
+        ["laboratoriesvar", "proevesvarportal", "svaroversigt", "fra"],
+        ["vaccinationer", "vaccination", "effectuatedvaccinations/", "orderBy"],
+        ["henvisninger", "DenNationaleHenvisningsformidling", "henvisninger", ""],
+      ].flatMap(([page, app, path, needs]) => [
+        // The page writes the address its own way, and it is not always with the same capitals.
+        ...(page === "medicinkortet" ? [] : [[`www.sundhed.dk/borger/min-side/min-sundhedsjournal/${page}/`, () => `<script>fetch("/app/${app.toLowerCase()}/api/v1/first", { headers: { "x-page": "${app}" } })</script>`]]),
+        [
+          `www.sundhed.dk/app/${app}/api/v1/${path}`,
+          (_, { cookie, headers, query }) =>
+            cookie && headers["x-page"] === (page === "medicinkortet" ? "made-here" : app) && (!needs || query.get(needs)) ? JSON.stringify([{ Id: `Hemmelig-${path}` }]) : "<h1>Log ind</h1>",
+        ],
+      ]),
+    ),
     "www.sundhed.dk/login/unsecure/logout.ashx": () => ({ to: "https://login.sundhed.dk/Auth/Logout" }),
     "login.sundhed.dk/Auth/Logout": () => {
       if (site.logsOff) site.session = false;
@@ -112,12 +128,12 @@ export async function fakeSite() {
     let text = "";
     for await (const part of request) text += part;
     const host = request.headers.host;
-    const path = new URL(request.url, "https://x").pathname;
+    const { pathname: path, searchParams: query } = new URL(request.url, "https://x");
     site.asked.push(host + path);
     const sent = {};
     for (const [name, value] of new URLSearchParams(text)) sent[name] = (sent[name] ?? "") + value;
     for (const [name, value] of Object.entries(sent)) site.typed.push([host, name, value]);
-    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]), headers: request.headers };
+    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]), headers: request.headers, query };
     if (about.moved) site.onMoved?.();
     const made = (site.pages[host + path] ?? page[host + path])?.(sent, about);
     if (made?.to) return response.writeHead(303, { Location: made.to }).end();

@@ -31,7 +31,7 @@ Keep it to one of each, because the pages are in its memory and a WireGuard serv
 | `POST /login` | `hand_over` | An open login from [`mitid`](../mitid). Gives its `id`, or `null` when the site does not accept it here |
 | `POST`, `GET`, `DELETE /login/{id}/mcp` | `browse` | Playwright MCP on the open login, with the same tools but `browser_close`. All sessions share its page |
 | `GET /login/{id}` | `browse` | `stopped` is the whole address when the site sent the browser to `stop`, or `null`. It can hold a secret, so keep it from a log and an LLM. The text of the tools can hold it too |
-| `GET /login/{id}/read/medicine_card` | `browse` | The medicine card from sundhed.dk, as the site gives it: `data`, or `error`. `reads.mjs` has the fixed addresses, and only the names of the fields are logged |
+| `GET /login/{id}/read/{what}` | `browse` | `medicine_card`, `prescriptions`, `test_results`, `vaccinations` or `referrals` from sundhed.dk, as the site gives it: `data`, or `error`. `reads.mjs` has the fixed addresses, and only the names of the fields are logged |
 | `DELETE /login/{id}` | `browse` | Logs off and closes the browser |
 | `POST /check` | `check` | The tunnel's own [test of the file](../tunnel#does-the-file-work) |
 | `GET /health` | | `200` |
