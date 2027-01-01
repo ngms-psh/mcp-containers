@@ -157,7 +157,8 @@ export function createFront({ may, mcp, logins, tunnel, check, log = console.log
     const path = request.url.replace(LOGIN, (_, id, mcpToo = "") => `/login/{id}${mcpToo}`);
     // MCP also pings and lists its tools. That tells nothing, unless it fails.
     response.on("close", () => {
-      if (request.tool || !path.endsWith("/mcp") || response.statusCode >= 400) written(request.tool ?? `${request.method} ${path}`, request, response.statusCode, began);
+      const status = response.writableFinished ? response.statusCode : 499; // the caller gave up
+      if (request.tool || !path.endsWith("/mcp") || status >= 400) written(request.tool ?? `${request.method} ${path}`, request, status, began);
     });
     try {
       await answer(request, response);

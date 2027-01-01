@@ -258,4 +258,4 @@ def test_the_log_never_has_what_the_libraries_write(capsys):
     for name in ("mcp.server.mcpserver.server", "httpx", "handle_mcp", "uvicorn.error"):
         logging.getLogger(name).error("cucumber")
     server.log.error("ours")
-    assert "cucumber" not in (said := capsys.readouterr().err) and "ours" in said
+    assert capsys.readouterr().err == "ours\n"

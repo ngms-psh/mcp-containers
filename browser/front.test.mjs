@@ -156,3 +156,13 @@ test("the log has the phone call and what was done, but no address and no ID of 
   assert.equal(got.at(-1).headers["x-correlation-id"], "bcdfghjkmn"); // the open login tells when it is closed
   assert.ok(!JSON.stringify(log).includes("private"));
 });
+
+test("a caller that gives up is not logged as answered", async () => {
+  const { url, log } = await start();
+  const request = http.request(`${url}/mcp`, { method: "POST", headers: { "Content-Length": 10 } });
+  request.on("error", () => {}).write("{");
+  await new Promise((again) => setTimeout(again, 100));
+  request.destroy();
+  for (let i = 0; i < 50 && !log.length; i++) await new Promise((again) => setTimeout(again, 20));
+  assert.deepEqual(log.map(({ call, status }) => [call, status]), [["POST /mcp", 499]]);
+});
