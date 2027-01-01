@@ -135,6 +135,11 @@ export function createServer({ may, run, credentials, check, browser, finish = {
         const found = await credentials();
         const ready = keep && found && browser.ready(correlation);
         const { signal } = login.stop;
+        // The site may log both off if the login before is ended after the new one is logged on.
+        const askWhenReady = async (attempt, last) => {
+          await ready;
+          return signal.aborted ? null : askForCode(attempt, last);
+        };
         const handOver = async (open) => {
           if (!(await ready) || signal.aborted) return null;
           const id = await browser.give(open, correlation);
@@ -142,7 +147,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
           return signal.aborted ? null : id;
         };
         result = found
-          ? await run({ service, credentials: found, askForCode, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal })
+          ? await run({ service, credentials: found, askForCode: askWhenReady, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal })
           : { ok: false, reason: "no_login" };
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
