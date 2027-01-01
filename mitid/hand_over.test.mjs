@@ -194,6 +194,21 @@ test("the page of a part is only opened once, and again when the site refuses", 
   await held(id, "DELETE");
 });
 
+test("a site is kept logged in with its own address, and one without an address is left alone", async () => {
+  const keeps = (host) => ({ host, page: "/borger/min-side/", api: "/app/own/api/", takes: [], paths: [() => "/app/own/api/v1/still-here"] });
+  const asked = () => site.asked.filter((address) => address.endsWith("/still-here")).length;
+  const first = await start({ holds: { stayMs: 300, stays: [keeps("www.example.com")] } });
+  const { held: one } = await first.login({ service: "sundhed", keep: true });
+  await new Promise((again) => setTimeout(again, 2_500));
+  assert.equal(asked(), 0);
+  await first.held(one, "DELETE");
+
+  const second = await start({ holds: { stayMs: 300, stays: [keeps("www.example.com"), keeps("www.sundhed.dk")] } });
+  const { held: two } = await second.login({ service: "sundhed", keep: true });
+  while (!asked()) await new Promise((again) => setTimeout(again, 100));
+  await second.held(two, "DELETE");
+});
+
 test("a site that hangs does not stop the next question", async () => {
   const { login, front, json } = await start({ holds: { readMs: 3_000, waitMs: 4_000 } });
   const { held: id } = await login({ service: "sundhed", keep: true });
