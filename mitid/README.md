@@ -5,12 +5,12 @@ Logs a person in with MitID and a code display, in our own [browser](../browser)
 The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. It then either logs off again and tells whether it worked, or hands the open login over to the [browser](../browser), which can go on with it. The login at e-Boks does neither: it ends at an address of an app, and only the one-time code in it is given to [`digital-post`](../digital-post).
 
 - **Only its own sites.** The addresses are fixed in `services.mjs`. A small proxy in front of the tunnel ([`gate.mjs`](../browser/gate.mjs)) stops everything else, also redirects.
-- **Nothing is typed before two checks:** that the address is MitID's, and that MitID says which site the login is to. They are done again before every field.
+- **The addresses decide.** A login begins at the site's own fixed address, and where we have seen the way to MitID (`way` in `services.mjs`), any other host on it stops the login. Something is only typed when the address is MitID's own, which is checked again before every field. What the page says the site is called is only written in the log.
 - **At most two codes and one password.** Three wrong codes in a row lock a code display for a while.
 - **It never works around MitID.** If MitID wants a QR code, refuses the browser or shows a page we do not know, the login stops.
 - **An open login goes to one place, once.** Only the app at `BROWSER_URL` gets it. The caller gets an ID, never the login itself, and it is only in memory. The user ID, the password and the code are not in it. If it can't be handed over, it is logged off.
 - **A one-time code goes to the app that began the login, once.** Only that app has the other half, so the code alone opens nothing. What it gives is never seen here, and the caller only learns whether it worked.
-- **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. When it stops, the log also has the host, and never the rest of the address. No pictures are taken.
+- **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. When it stops, the log also has what was expected and what was seen: the host and path, without anything that can be an ID, and the headings and buttons of MitID's own page. What the site says after the login is never in it. No pictures are taken.
 - **It checks who calls.** [`access.mjs`](../browser/access.mjs) checks the signature, issuer, audience, tenant and time of the token from Entra ID, and what that identity may do. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
 
 Keep it to one container, because it holds one login at a time.

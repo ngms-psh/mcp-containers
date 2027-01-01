@@ -53,6 +53,11 @@ test("user ID, code, password, and logged off again", async () => {
   assert.ok(result.times.ready <= result.times.loggedIn);
 });
 
+test("the button before MitID is pressed again when the page was not ready for it", async () => {
+  site.buttonMs = 600;
+  assert.equal((await login([CODE], { againMs: 500 })).ok, true);
+});
+
 test("a field for each digit", async () => {
   site.digits = true;
   assert.equal((await login()).ok, true);
@@ -109,21 +114,50 @@ test("an unknown user ID", async () => {
   assert.equal((await login([], { credentials: { user: "en-anden", password: PASSWORD } })).reason, "wrong_user");
 });
 
-test("a login to another site gets nothing", async () => {
-  for (const other of ["Example Bank", "sundhed.dk.example", "ikke-sundhed.dk"]) {
-    site.service = other;
-    assert.equal((await login()).reason, "wrong_service");
+test("what MitID calls the site is only written down", async () => {
+  site.service = "Sundhed";
+  const result = await login();
+  assert.deepEqual([result.ok, result.name], [true, "Sundhed"]);
+});
+
+test("a login that passes another address gets nothing, also one of the same domain", async () => {
+  for (const host of ["other.sundhed.dk", "other.nemlog-in.dk", "www.mitid.dk"]) {
+    site.pages["login.nemlog-in.dk/"] = () => ({ to: `https://${host}/` });
+    site.pages[`${host}/`] = () => ({ to: `https://${MITID}/` });
+    const { reason, saw } = await login();
+    assert.deepEqual([reason, saw.host], ["wrong_address", host]);
   }
   assert.deepEqual(site.typed, []);
 });
 
-test("the site is checked again before the code and the password", async () => {
+test("the log has what was expected and what was seen when it stops", async () => {
+  site.pages[`${MITID}/`] = () => `${site.parts.top()}<button>Noget nyt</button>`;
+  const { expected, saw } = await login();
+  assert.deepEqual(expected, { host: MITID, name: "Sundhed.dk" });
+  assert.deepEqual(saw, { host: MITID, path: "/", headings: ["Log på hos Sundhed.dk"], buttons: ["Noget nyt"] });
+});
+
+test("the log has no ID from the address, and nothing that was typed", async () => {
+  const long = "a".repeat(30);
+  site.pages["login.nemlog-in.dk/"] = () => ({ to: `https://${MITID}/session/${long}/a1b2/side?token=hemmelig` });
+  site.pages[`${MITID}/session/${long}/a1b2/side`] = () => `<h1>Hej ${USER.toUpperCase()}</h1><h1>Sag 123456</h1><h1>Noget nyt</h1>`;
+  assert.deepEqual((await login()).saw, { host: MITID, path: "/session/.../.../side", headings: ["Noget nyt"], buttons: [] });
+});
+
+test("the log has nothing that the site said after MitID", async () => {
+  site.pages["www.sundhed.dk/borger/min-side/"] = () => "<h1>Hej Example Person</h1>";
+  const result = await login();
+  assert.deepEqual([result.reason, result.saw], ["changed", { host: "www.sundhed.dk", path: "/borger/min-side/" }]);
+});
+
+test("the address is checked again before the code and the password", async () => {
   const { code, password } = site.parts;
-  const other = (page) => (sent) => page("").replace("Sundhed.dk", "Example Bank");
-  site.pages[`${MITID}/code`] = other(password);
-  assert.equal((await login()).reason, "wrong_service");
-  site.pages[`${MITID}/user`] = other(code);
-  assert.equal((await login()).reason, "wrong_service");
+  site.pages["login.nemlog-in.dk/code"] = () => password("");
+  site.pages["login.nemlog-in.dk/user"] = () => code("");
+  site.pages[`${MITID}/code`] = () => ({ to: "https://login.nemlog-in.dk/code" });
+  assert.equal((await login()).reason, "changed");
+  site.pages[`${MITID}/user`] = () => ({ to: "https://login.nemlog-in.dk/user" });
+  assert.equal((await login()).reason, "changed");
   assert.deepEqual(fields(), ["user", "code", "user"]);
 });
 
@@ -206,12 +240,6 @@ test("Nordea: where it stopped is told, without the address, and nothing is type
   site.pages["login.nordea.dk/"] = () => ({ to: "https://other.example/secret?medicin=1" });
   result = await login([CODE], { service });
   assert.deepEqual([result.reason, result.host], ["wrong_address", "other.example"]);
-  for (const name of ["Sundhed.dk", "Nordea.example", "Nordeas"]) {
-    site.service = name;
-    site.pages["login.nordea.dk/"] = () => ({ to: "https://nordea.mitid.dk/" });
-    result = await login([CODE], { service });
-    assert.equal(result.reason, "wrong_service");
-  }
   assert.deepEqual(site.typed, []);
 });
 

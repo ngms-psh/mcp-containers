@@ -2,7 +2,8 @@
 //
 // The page is read before every step. If it is not what we expect, the login stops, and it never
 // tries to get around MitID. What the page says and what the browser reports as errors can hold
-// what was typed, so neither leaves this file: only a reason, a step, the host and MitID's own words do.
+// what was typed, so neither leaves this file. Only a reason, a step, MitID's own words and, when it stops, what was
+// expected and what was seen do, and `seen` makes sure that nothing private is in that.
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
 
@@ -13,7 +14,6 @@ export const REASONS = {
   no_network: "the tunnel is down",
   no_page: "the site did not answer",
   wrong_address: "the site wanted to go somewhere that it may not",
-  wrong_service: "MitID does not say that the login is to this site",
   qr: "MitID wants a phone",
   wrong_user: "MitID does not know the user ID",
   no_code: "nobody typed a code in time",
@@ -54,11 +54,12 @@ class Stop extends Error {
  * and otherwise a reason. It is not stopped once it has begun, because the code is then used.
  */
 export async function logIn({ chromium, service, credentials, askForCode, handOver, finish, tries = CODE_TRIES, tunnel, signal, ...options }) {
-  const { waitMs = 30_000, stuckMs = 5_000, launch = {}, context = {} } = options;
+  const { waitMs = 30_000, stuckMs = 5_000, againMs = 3_000, launch = {}, context = {} } = options;
   const began = Date.now();
   const report = { step: "network", words: [], times: {} };
   const time = (name) => (report.times[name] = Math.round((Date.now() - began) / 100) / 10);
   let gate, browser;
+  let see = async () => null;
   const close = () => browser?.close().catch(() => {});
   signal?.addEventListener("abort", close, { once: true });
   try {
@@ -76,12 +77,13 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
       await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context })
     ).newPage();
     page.setDefaultTimeout(5_000);
-    await steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, report, time });
+    await steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage: (look) => (see = look) });
     delete report.host; // only said when it stops
     return { ok: true, ...report };
   } catch (error) {
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : "failed";
-    return { ok: false, reason, ...report };
+    const saw = reason === "cancelled" ? null : await see().catch(() => null);
+    return { ok: false, reason, ...report, ...(saw && { expected: { host: service.mitid, name: service.name }, saw }) };
   } finally {
     signal?.removeEventListener("abort", close);
     await close();
@@ -89,7 +91,24 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
   }
 }
 
-async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, report, time }) {
+/**
+ * What was on the page when the login stopped, for the log. Never what follows the path in the address, and no part of
+ * the path that can be an ID. What the page says is only headings and buttons, and only when it is `plain`: MitID's own
+ * page, or one before anything was typed. Later ones can have the person's name.
+ */
+async function seen(page, { url, plain, secrets }) {
+  const { hostname, pathname } = new URL(url);
+  const path = pathname.split("/").map((part) => (/\d|%|.{25}/.test(part) ? "..." : part)).join("/"); // prettier-ignore
+  const said = async (role) => {
+    const all = await page.getByRole(role).allInnerTexts().catch(() => []); // prettier-ignore
+    const clean = all.map((one) => one.replace(/\s+/g, " ").trim().slice(0, 80));
+    const secret = (one) => /\d{3}/.test(one) || secrets.some((value) => one.toLowerCase().includes(value.toLowerCase()));
+    return clean.filter((one) => one && !secret(one)).slice(0, 6);
+  };
+  return { host: hostname, path, ...(plain && { headings: await said("heading"), buttons: await said("button") }) };
+}
+
+async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
   const onMitid = () => {
     const url = new URL(page.url());
     return url.protocol === "https:" && (service.mitid.startsWith(".") ? url.hostname.endsWith(service.mitid) : url.hostname === service.mitid);
@@ -100,15 +119,19 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     return service.home ? hostname === service.home : within(hostname, service.allowed) && !onMitid();
   };
   let going = ""; // where the page was last sent
+  let typed = false;
+  let strayed = ""; // an address that the login may not pass
   let ended = null; // the address of the app, when the login ends at one
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
       going = request.url();
       if (service.app && going.split("?")[0] === service.app) ended = new URL(going);
       report.host = new URL(going).hostname; // never the rest of the address
+      if (!typed && service.way && ![...service.way, service.mitid].includes(report.host)) strayed ||= going;
     }
   });
-  const refused = () => page.url().startsWith("chrome-error:") && !within(new URL(going).hostname, service.allowed);
+  onPage(() => seen(page, { url: strayed || (refused() ? going : page.url()), plain: onMitid() || !typed, secrets: Object.values(credentials) }));
+  const refused = () => strayed || page.url().startsWith("chrome-error:") && !within(new URL(going).hostname, service.allowed);
   /** For what MitID itself does. */
   const wanted = async (look, ms) => {
     const found = await until(look, ms, signal);
@@ -133,7 +156,6 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     }, waitMs); // prettier-ignore
     if (found) return found;
     if (refused()) throw new Stop("wrong_address");
-    if (onMitid() && !service.named.test(await text())) throw new Stop("wrong_service");
     throw new Stop(stuck?.reason ?? "changed");
   }
 
@@ -152,9 +174,10 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
 
   /** The only place where anything is typed. */
   async function enter(fields, value, button) {
-    if (!onMitid()) throw new Stop("wrong_address");
-    if (!service.named.test(await text())) throw new Stop("wrong_service");
+    if (strayed || !onMitid()) throw new Stop("wrong_address");
+    report.name ??= /^log på hos (.{1,60})$/im.exec(await text())?.[1];
     // The code can have a field for each digit.
+    typed = true;
     const parts = fields.length > 1 && fields.length === value.length ? [...value] : [value];
     for (const [i, part] of parts.entries()) await fields[i].fill(part);
     // The page may go on by itself after the last digit.
@@ -195,7 +218,15 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   });
   report.step = "user";
   const left = [...(service.before ?? [])];
-  const user = await wait([userField], async () => {
+  let pressed = 0;
+  const confirm = async () => {
+    if (!service.confirm || Date.now() - pressed < againMs) return;
+    const button = page.locator(service.confirm);
+    if (!(await button.isVisible().catch(() => false))) return;
+    await button.click().catch(() => {});
+    pressed = Date.now(); // when it is still there after a while, the page was not ready for it
+  };
+  const user = await wait([userField, confirm], async () => {
     if (!left.length || !(await page.locator(left[0]).isVisible().catch(() => false))) return;
     const selector = left.shift();
     await page.locator(selector).click().catch(() => left.unshift(selector));
