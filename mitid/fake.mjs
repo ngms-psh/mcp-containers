@@ -8,6 +8,8 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { assertion, mitidApi } from "./fake_api.mjs";
+
 export const USER = "opdigtet-bruger";
 export const PASSWORD = "Opdigtet+kode%ord 9";
 export const CODE = "481516";
@@ -66,9 +68,10 @@ export async function fakeSite() {
     "www.sundhed.dk/login/unsecure/logon.ashx": () => ({ to: "https://login.nemlog-in.dk/" }),
     "login.nemlog-in.dk/": () => ({ to: `${MITID}/login/mitid` }),
     // The button is at MitID's own address, on a page that does not say which site the login is to.
-    "nemlog-in.mitid.dk/login/mitid": () => `<!doctype html><meta charset=utf-8><h1>Log på med MitID</h1>
+    "nemlog-in.mitid.dk/login/mitid": (sent, { method }) => method === "POST" ? assertion(sent) : ({ cookie: ["SessionUuid=uuid-secret; Secure; Path=/", "Challenge=challenge-secret; Secure; Path=/"], html: `<!doctype html><meta charset=utf-8><h1>Log på med MitID</h1>
+      <form action="/login/mitid" method="post"><input type="hidden" name="__RequestVerificationToken" value="verification-secret"><input type="hidden" name="MitIDUseConfirmed" value="False"><input type="hidden" name="MitIDAuthCode" value=""></form>
       <button id=mitIDConfirmation type=button>Fortsæt til login</button><h1>Driftstatus</h1><script>
-      setTimeout(() => (mitIDConfirmation.onclick = () => (location = "/")), ${site.buttonMs});</script>`,
+      setTimeout(() => (mitIDConfirmation.onclick = () => (location = "/")), ${site.buttonMs});</script>` }),
     "nemlog-in.mitid.dk/": () => user(""),
     "nemlog-in.mitid.dk/user": (sent) => (sent.user === USER ? code("") : user("Bruger-ID findes ikke.")),
     "nemlog-in.mitid.dk/code": (sent) => (sent.code === site.code ? password("") : code(site.wrong)),
@@ -132,6 +135,8 @@ export async function fakeSite() {
     "consent.bank.example/approve": () => ({ to: `${STOP}?code=hemmelig-kode&state=s1` }),
   };
 
+  Object.assign(page, mitidApi(site, { user: USER, password: PASSWORD }));
+
   const dir = mkdtempSync(join(tmpdir(), "mitid-"));
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=fake",
     "-keyout", join(dir, "key"), "-out", join(dir, "cert")], { stdio: "ignore" }); // prettier-ignore
@@ -142,13 +147,16 @@ export async function fakeSite() {
     const { pathname: path, searchParams: query } = new URL(request.url, "https://x");
     site.asked.push(host + path);
     const sent = {};
-    for (const [name, value] of new URLSearchParams(text)) sent[name] = (sent[name] ?? "") + value;
+    const isJson = request.headers["content-type"] === "application/json";
+    for (const [name, value] of new URLSearchParams(isJson ? "" : text)) sent[name] = (sent[name] ?? "") + value;
     for (const [name, value] of Object.entries(sent)) site.typed.push([host, name, value]);
-    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]), headers: request.headers, query };
+    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]), headers: request.headers, query, method: request.method };
+    about.cookies = Object.fromEntries((request.headers.cookie ?? "").split("; ").map((one) => one.split("=")));
+    if (isJson) about.json = JSON.parse(text || "{}");
     if (about.moved) site.onMoved?.();
     const made = (site.pages[host + path] ?? page[host + path])?.(sent, about);
     if (made?.to) return response.writeHead(303, { Location: made.to }).end();
-    response.writeHead(made === undefined ? 404 : 200, { "Content-Type": "text/html; charset=utf-8", ...(made?.cookie && { "Set-Cookie": made.cookie }) });
+    response.writeHead(made?.status ?? (made == null ? 404 : 200), { "Content-Type": "text/html; charset=utf-8", ...(made?.cookie && { "Set-Cookie": made.cookie }) });
     response.end(made?.html ?? made ?? "");
   });
   rmSync(dir, { recursive: true });

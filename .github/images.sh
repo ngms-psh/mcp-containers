@@ -25,7 +25,7 @@ shared() {
 # The files of an image at a git ref, as a checksum. Without tests and texts, which are not in the image.
 source_of() {
   git ls-tree -r "$2" -- "$1" $(shared "$1") \
-    | grep -vE '(\.md|\.test\.mjs|_test\.go|/test_[^/]*\.py|/fake\.mjs)$' | sha256sum | cut -c 1-40
+    | grep -vE '(\.md|\.test\.mjs|_test\.go|/test_[^/]*\.py|/fake[^/]*\.mjs)$' | sha256sum | cut -c 1-40
 }
 
 # Also the tests. Those of the tunnel use the browser.

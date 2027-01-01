@@ -2,6 +2,8 @@
 
 Logs a person in with MitID and a code display, in our own [browser](../browser), on the sites in `services.mjs`. For now that is sundhed.dk, Nordea and e-Boks. The pages of the last two have not been seen yet, and for Nordea only the way to MitID has a recipe. All of the browser's traffic goes through the [tunnel](../tunnel) in the same app.
 
+Sundhed.dk also has a way without a browser (`login_http.mjs`), which sends the requests that MitID's own page would send. The caller chooses the way for each login, and one never goes on to the other.
+
 The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. It then either logs off again and tells whether it worked, or hands the open login over to the [browser](../browser), which can go on with it. The login at e-Boks does neither: it ends at an address of an app, and only the one-time code in it is given to [`digital-post`](../digital-post).
 
 - **Only its own sites.** The addresses are fixed in `services.mjs`. A small proxy in front of the tunnel ([`gate.mjs`](../browser/gate.mjs)) stops everything else, also redirects.
@@ -10,7 +12,7 @@ The person gives the code from the code display while the login waits. The user 
 - **It never works around MitID.** If MitID wants a QR code, refuses the browser or shows a page we do not know, the login stops.
 - **An open login goes to one place, once.** Only the app at `BROWSER_URL` gets it. The caller gets an ID, never the login itself, and it is only in memory. The user ID, the password and the code are not in it. If it can't be handed over, it is logged off.
 - **A one-time code goes to the app that began the login, once.** Only that app has the other half, so the code alone opens nothing. What it gives is never seen here, and the caller only learns whether it worked.
-- **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. The log also has `errors`, MitID's own code and number for each error, and `programs`: the address and the checksum of MitID's own program for each step, such as the code and the password, or what about them was not as expected. When it stops, the log also has what was expected and what was seen: the host and path, without anything that can be an ID, and the headings and buttons of a page from before anything was typed. After that only the names of the parts of MitID's page, never what a page says, because it can have the person's name. No pictures are taken.
+- **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. The log also has `errors`, MitID's own code and number for each error, and `programs`: the address and the checksum of MitID's own program for each step, such as the code and the password, or what about them was not as expected. A login without a browser also has `combinations`, MitID's names for the ways the person can log in, `terms` when MitID has new ones, and `unexpected` or `error`, which name what was not as it should be. When it stops, the log also has what was expected and what was seen: the host and path, without anything that can be an ID, and the headings and buttons of a page from before anything was typed. After that only the names of the parts of MitID's page, never what a page says, because it can have the person's name. No pictures are taken.
 - **It checks who calls.** [`access.mjs`](../browser/access.mjs) checks the signature, issuer, audience, tenant and time of the token from Entra ID, and what that identity may do. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
 
 Keep it to one container, because it holds one login at a time.
@@ -35,6 +37,7 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 | | |
 | --- | --- |
 | `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after 3 in a minute or 30 in an hour, and `423` for ten minutes after two refused codes in a row, also when they were in different logins, because three lock the MitID for a while. The counts are in memory, so they start over with the container |
+| ...with `"method": "http"` | Logs in without a browser. Only for a service with `http` in `services.mjs`, and not with `keep`. `browser` if not set. The log has the `method` |
 | ...with `"keep": true` | Hands the open login over instead of logging off. `stop` is an address, outside the site's own, where the site sends the person when all is done. The browser stops there and tells the address. Not for e-Boks |
 | ...with `start` | Another first address, for a site that gives a new one each time. Its host must be in `starts` in `services.mjs`, and a site without an address of its own can't do without it |
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
@@ -46,7 +49,7 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 
 ## Tests
 
-`fake.mjs` is a made-up MitID with the same words and order as the real one. `hand_over.test.mjs` goes all the way through both apps. The tests run in the image, with the browser it has:
+`fake.mjs` is a made-up MitID with the same words and order as the real one, and `fake_api.mjs` has its answers to the login without a browser. `proof.test.mjs` has numbers worked out in Python. `hand_over.test.mjs` goes all the way through both apps. The tests run in the image, with the browser it has:
 
 ```bash
 docker build -t browser ../browser

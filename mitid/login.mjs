@@ -25,6 +25,8 @@ export const REASONS = {
   locked: "MitID says that something is blocked",
   changed: "the page is not one we know",
   cancelled: "someone stopped it",
+  no_code_display: "MitID does not offer a code display to the person",
+  ended_by_mitid: "MitID ended the login",
   not_handed_over: "the app that should have the login did not get it, or the site did not accept it there",
   service_down: "the login could not be finished, and a new one does not help right now",
   failed: "an error in this program",
@@ -46,10 +48,11 @@ const RETRY = "#mitid-retry-button"; // what MitID shows after an error when one
 const MITID = ["mitid.dk"];
 const NEXT = /\/authentication-sessions\/([^/]+)\/next$/; // where MitID's page asks what the person must do next
 
-class Stop extends Error {
-  constructor(reason) {
+export class Stop extends Error {
+  /** `unexpected` is the name of what was not as it should be, for the log. */
+  constructor(reason, unexpected) {
     super(reason);
-    this.reason = reason;
+    Object.assign(this, { reason, unexpected });
   }
 }
 
@@ -108,7 +111,7 @@ async function nextStep(response) {
 }
 
 /** MitID's own code and number for an error, which are the same for everyone. */
-function errorOf({ answer }) {
+export function errorOf({ answer }) {
   const error = answer?.errors?.[0];
   if (!error) return null;
   const known = (value) => (typeof value === "string" && /^[A-Za-z0-9_.]{1,60}$/.test(value) ? value : "unexpected");
@@ -119,7 +122,7 @@ function errorOf({ answer }) {
  * Where MitID's own program for a step is, such as the one for the code, and its checksum. They are for the log, so that
  * the program can be read. When something is not as it should be, it only says what, so nothing private is in it.
  */
-function program({ session, answer }, secrets) {
+export function program({ session, answer }, secrets) {
   if (!answer) return { unknown: { unexpected: ["answer"] } };
   const next = answer.nextAuthenticator;
   if (!next) return null; // there is no next step

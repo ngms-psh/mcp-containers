@@ -48,7 +48,7 @@ async function start({ roles = { mitid: ["hand_over"], server: ["browse"] }, hol
   const env = { IDENTITY_ENDPOINT: entra, IDENTITY_HEADER: "h" };
   const mitid = await listen(createServer({
     may: async () => 200,
-    run: (options) => logIn({ chromium, tunnel: site.tunnel, waitMs: 4_000, context, ...options }),
+    run: { browser: (options) => logIn({ chromium, tunnel: site.tunnel, waitMs: 4_000, context, ...options }) },
     credentials: async () => ({ user: USER, password: PASSWORD }),
     browser: browserApp(reach ? front : "http://127.0.0.1:1", "api://browser", env, { readyMs: reach ? 20_000 : 1_000 }),
     services: { ...SERVICES, bank: BANK },
