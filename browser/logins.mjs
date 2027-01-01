@@ -6,11 +6,14 @@ import http from "node:http";
 import { createRequire } from "node:module";
 
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
-import { fields, read, READS } from "./reads.mjs";
+import { fields, given as asked, read, READS, STAY } from "./reads.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
 
 const IDLE_MS = 180_000; // nobody uses it. Shorter than the app stays on without calls
-const MOST_MS = 1_200_000; // however much it is used
+const MOST_MS = 7_200_000; // however much it is used. The server logs off long before, and this is for when it has a bug
+const STAY_MS = 240_000; // so often the site is asked for something, or it logs off by itself
+const READ_MS = 60_000; // one read in all. The front gives up after 90
+const STAY_MAX_MS = 15_000; // a person can wait behind it
 const WAIT_MS = 20_000; // for the site to show that the person is logged in
 const MOST = 5_000_000; // characters in a login
 
@@ -43,7 +46,7 @@ async function restore(page, address, session) {
 /** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
 const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
 
-export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, waitMs = WAIT_MS, launch = {}, context = {} }) {
+export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, stayMs = STAY_MS, readMs = READ_MS, waitMs = WAIT_MS, launch = {}, context = {} }) {
   const core = createRequire(import.meta.url);
   const { tools } = core("playwright-core/lib/coreBundle");
   const { StreamableHTTPServerTransport } = core("playwright-core/lib/utilsBundle");
@@ -62,7 +65,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     try {
       browser = await chromium.launch({ channel: "chromium", args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"], ...launch, proxy: { server: gate.address } });
       const pages = await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context, storageState: given.state });
-      const login = { id: randomUUID(), correlation, given, gate, files, browser, pages, mcp: new Map(), busy: 0, stopped: null };
+      const login = { id: randomUUID(), correlation, given, gate, files, browser, pages, mcp: new Map(), busy: 0, stopped: null, reader: null, reading: Promise.resolve() };
       // Where the site sends the person when all is done. The gate does not let the browser go there.
       const stop = given.stop && new URL(given.stop);
       pages.on("request", (request) => {
@@ -74,7 +77,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
       await restore(page, given.address, given.session);
       await page.goto(given.address, { waitUntil: "domcontentloaded", timeout: waitMs });
       if (!given.check || (await until(async () => (await loggedIn(page, given.check)) === true, waitMs))) {
-        now = Object.assign(login, { began: Date.now(), used: Date.now() });
+        now = Object.assign(login, { began: Date.now(), used: Date.now(), touched: Date.now() });
         return login.id;
       }
     } catch {
@@ -112,6 +115,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     const time = Date.now();
     if (time - login.began > mostMs) next(() => close(login, "too_long"));
     else if (!login.busy && time - login.used > idleMs) next(() => close(login, "idle"));
+    else if (!login.busy && time - login.touched > stayMs && within(STAY.host, login.given.allowed)) readWith(login, "stay", STAY, {}, STAY_MAX_MS);
   }, Math.min(1_000, idleMs));
 
   /** Playwright MCP, on the login's own browser. */
@@ -137,24 +141,35 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     if (!transport.sessionId) await transport.close(); // it did not begin with initialize
   }
 
-  /** In a page of its own, so the one that others click in stays where it is. */
-  async function readWith(login, name) {
+  /** In a page of its own, so the one that others click in stays where it is. One is read at a time. */
+  const readWith = (login, name, recipe, asked, most = readMs) => (login.reading = login.reading.then(() => readNow(login, name, recipe, asked, most)));
+
+  async function readNow(login, name, recipe, asked, most) {
     const began = Date.now();
     let step = "new_page";
     let found = { error: "failed" };
-    login.busy++;
-    const page = await login.pages.newPage().catch(() => null);
-    try {
-      if (page) {
-        await restore(page, login.given.address, login.given.session); // a new tab has none of it
-        found = await read(page, READS[name], waitMs, (now) => (step = now));
+    let late;
+    const reader = (login.reader ??= { page: null, known: new Map() });
+    const work = async () => {
+      if (!reader.page) {
+        reader.page = await login.pages.newPage();
+        await restore(reader.page, login.given.address, login.given.session); // a new tab has none of it
       }
+      const answer = await read(reader.page, recipe, asked, reader.known, waitMs, (now) => (step = now));
+      const off = answer.error && login.given.check && (await loggedIn(reader.page, login.given.check)) === false;
+      return off ? { ...answer, error: "logged_off" } : answer;
+    };
+    login.busy++;
+    try {
+      found = await Promise.race([work(), new Promise((_, stop) => (late = setTimeout(() => stop((found = { error: "too_slow" })), most)))]);
     } catch {
-      // Never why, because it can hold an address.
+      // Never why, because it can hold an address. What still goes on ends with the page.
+      login.reader = null;
+      reader.page?.close().catch(() => {});
     } finally {
-      await page?.close().catch(() => {});
+      clearTimeout(late);
       login.busy--;
-      login.used = Date.now();
+      login.touched = Date.now();
     }
     const { data, ...rest } = found;
     log(JSON.stringify({ read: name, ...rest, ...(found.error && { step }), items: Array.isArray(data) ? data.length : undefined, fields: fields(data), ms: Date.now() - began, correlation_id: login.correlation }));
@@ -162,7 +177,8 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
   }
 
   async function answer(request, response) {
-    const [, id, what, ...more] = request.url.split("/");
+    const { pathname, searchParams } = new URL(request.url, "http://logins");
+    const [, id, what, ...more] = pathname.split("/");
     const reply = (status, data) => {
       response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       response.end(data && JSON.stringify(data));
@@ -188,12 +204,21 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     const login = now;
     if (!login || login.id !== id) return reply(404);
     if (what === "read" && more.length === 1 && request.method === "GET") {
-      const known = Object.hasOwn(READS, more[0]) && within(READS[more[0]].host, login.given.allowed);
-      return known ? reply(200, await readWith(login, more[0])) : reply(404);
+      const recipe = Object.hasOwn(READS, more[0]) ? READS[more[0]] : null;
+      if (!recipe || !within(recipe.host, login.given.allowed)) return reply(404);
+      const right = asked(recipe, searchParams);
+      if (!right) return reply(400);
+      login.used = Date.now();
+      const found = await readWith(login, more[0], recipe, right);
+      login.used = Date.now();
+      return reply(200, found);
     }
     if (more.length) return reply(404);
     if (what === "mcp") return mcp(login, request, response);
-    if (what === undefined && request.method === "GET") return reply(200, { stopped: login.stopped });
+    if (what === undefined && request.method === "GET") {
+      login.used = Date.now(); // the server still needs it, also when the person only talks
+      return reply(200, { stopped: login.stopped });
+    }
     if (what === undefined && request.method === "DELETE") return reply(200, { logged_off: await next(() => close(login, "done")) });
     return reply(404);
   }
