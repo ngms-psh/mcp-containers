@@ -202,6 +202,23 @@ test("without a user ID and password there is no login", async () => {
   assert.ok(!broken.log[0].includes(PASSWORD));
 });
 
+test("no code is asked for until the other browser has ended the login before", async () => {
+  let ended;
+  const browser = { ready: () => new Promise((resolve) => (ended = resolve)) };
+  const { call, until } = await start({ browser });
+  const { id } = await call("POST", "/login", { service: "sundhed", keep: true });
+  await new Promise((later) => setTimeout(later, 50));
+  assert.equal((await call("GET", `/login/${id}`)).state, "starting");
+  ended(true);
+  assert.equal((await until(id, "code")).attempt, 1);
+
+  const stopped = await call("POST", "/login", { service: "sundhed", keep: true });
+  await new Promise((later) => setTimeout(later, 50));
+  await call("DELETE", `/login/${stopped.id}`);
+  ended(true);
+  assert.equal((await until(stopped.id, "done")).ok, false);
+});
+
 test("the user ID and password come from the key vault with the app's own identity", async () => {
   let value, status = 200; // prettier-ignore
   const vault = await listen(
