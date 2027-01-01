@@ -96,8 +96,8 @@ export async function fakeSite() {
         ...(page === "medicinkortet" ? [] : [[`www.sundhed.dk/borger/min-side/min-sundhedsjournal/${page}/`, () => `<script>fetch("/app/${app.toLowerCase()}/api/v1/first", { headers: { "x-page": "${app}" } })</script>`]]),
         [
           `www.sundhed.dk/app/${app}/api/v1/${path}`,
-          ({ searchParams }, { cookie, headers }) =>
-            cookie && headers["x-page"] === (page === "medicinkortet" ? "made-here" : app) && (!needs || searchParams.get(needs)) ? JSON.stringify([{ Id: `Hemmelig-${path}` }]) : "<h1>Log ind</h1>",
+          (_, { cookie, headers, query }) =>
+            cookie && headers["x-page"] === (page === "medicinkortet" ? "made-here" : app) && (!needs || query.get(needs)) ? JSON.stringify([{ Id: `Hemmelig-${path}` }]) : "<h1>Log ind</h1>",
         ],
       ]),
     ),
@@ -128,12 +128,12 @@ export async function fakeSite() {
     let text = "";
     for await (const part of request) text += part;
     const host = request.headers.host;
-    const path = new URL(request.url, "https://x").pathname;
+    const { pathname: path, searchParams: query } = new URL(request.url, "https://x");
     site.asked.push(host + path);
     const sent = {};
     for (const [name, value] of new URLSearchParams(text)) sent[name] = (sent[name] ?? "") + value;
     for (const [name, value] of Object.entries(sent)) site.typed.push([host, name, value]);
-    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]), headers: request.headers };
+    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]), headers: request.headers, query };
     if (about.moved) site.onMoved?.();
     const made = (site.pages[host + path] ?? page[host + path])?.(sent, about);
     if (made?.to) return response.writeHead(303, { Location: made.to }).end();
