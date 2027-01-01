@@ -70,13 +70,13 @@ test("it is not asked for a code before MitID is ready for one", async () => {
 test("what MitID refuses, or answers in a way we do not know, stops the login", async () => {
   for (const [set, reason, unexpected] of [
     [{ refusals: { TOTP_INVALID: "authenticator.locked" } }, "locked"],
-    [{ refusals: { TOTP_INVALID: "SOMETHING_NEW" } }, "changed", "code refused"],
+    [{ refusals: { TOTP_INVALID: "SOMETHING_NEW" } }, "unknown_error", "code refused"],
     [{ randomB: "0" }, "changed", "codetoken-init numbers"],
     [{ silent: true }, "changed", "password"], // refused without an error. The step must not say that the code was right
     [{ m2: "wrong" }, "changed", "m2"],
     [{ next: { nextAuthenticator: { authenticatorType: "TOKEN" } } }, "changed", "authenticatorSessionId"],
     [{ next: { flowCancelled: true } }, "ended_by_mitid"],
-    [{ next: { terms: { title: "secret" } } }, "changed", "terms"],
+    [{ next: { terms: { title: "secret" } } }, "terms"],
   ]) {
     site.close();
     site = Object.assign(await fakeSite(), set);
@@ -84,6 +84,22 @@ test("what MitID refuses, or answers in a way we do not know, stops the login", 
     assert.deepEqual([result.reason, result.unexpected, result.step, site.passwords], [reason, unexpected, "code", 0], JSON.stringify(set));
     assert.ok(site.tokens <= 1);
   }
+});
+
+test("it tells whose site it was, MitID's own code, and when the program is refused", async () => {
+  site.refusals = { TOTP_INVALID: "something.new" };
+  const unknown = await login([WRONG]);
+  assert.deepEqual([unknown.reason, unknown.errorCode], ["unknown_error", "something.new"]);
+  const at = "nemlog-in.mitid.dk/login/mitid/initialize";
+  for (const [status, reason, whose] of [[403, "program_refused"], [500, "no_page", "mitid"], [404, "changed", "mitid"]]) {
+    site.pages[at] = () => ({ html: "no", status });
+    const result = await login();
+    assert.deepEqual([result.reason, result.site], [reason, whose], String(status));
+  }
+  delete site.pages[at];
+  site.pages["www.sundhed.dk/login/unsecure/logon.ashx"] = () => ({ html: "no", status: 503 });
+  const service = await login();
+  assert.deepEqual([service.reason, service.site], ["no_page", "service"]);
 });
 
 test("a redirect to another address stops the login, before and after something is typed", async () => {

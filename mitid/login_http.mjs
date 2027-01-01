@@ -4,7 +4,7 @@
 // Every answer is checked before the next step. If it is not what we expect, the login stops. It never tries to get
 // around MitID, it says nothing false about what it is, and the code and the password are never sent again by itself.
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
-import { CODE_TRIES, errorOf, program, Stop } from "./login.mjs";
+import { ABOUT_A_SITE, CODE_TRIES, errorOf, LOCKED_CODE, program, siteOf, Stop, unfamiliar } from "./login.mjs";
 import { codeProof, passwordProof, start } from "./proof.mjs";
 import { client, forms, NoAnswer } from "./requests.mjs";
 import { until } from "./site.mjs";
@@ -12,7 +12,6 @@ import { until } from "./site.mjs";
 const MITID = "https://www.mitid.dk";
 const CORE = `${MITID}/mitid-core-client-backend`;
 const CODE_DISPLAY = "S1"; // MitID's name for a code display and then the password
-const LOCKED = /lock|block|suspend/i;
 const WRONG_PASSWORD = ["PASSWORD_INVALID", "core.psd2.error"]; // the last one is what other projects have seen
 
 /** Takes the same as logIn in login.mjs, apart from the browser, and gives the same. When it got in, it always logs off again. */
@@ -42,6 +41,8 @@ export async function logInByHttp({ service, credentials, askForCode, tries = CO
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : error instanceof NoAnswer ? "no_page" : "failed";
     if (error instanceof NoAnswer) report.error = error.code;
     if (error instanceof Stop && error.unexpected) report.unexpected = error.unexpected;
+    if (reason === "unknown_error") report.errorCode = error.code;
+    if (ABOUT_A_SITE.includes(reason) && last.url) report.site = siteOf(last.url.hostname);
     return { ok: false, reason, ...report, ...(reason !== "cancelled" && { expected: { host: last.expected, name: service.name }, saw: seen(last, credentials) }) };
   } finally {
     web?.close();
@@ -86,7 +87,12 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     if (status >= 400) report.errors = [...(report.errors ?? []), errorOf({ answer: { errors: [answer ?? {}] } })];
     return { status, answer };
   }
-  const refused = ({ status, answer }, what) => (status >= 500 ? new Stop("no_page") : LOCKED.test(answer?.errorCode ?? "") ? new Stop("locked") : changed(what));
+  const refused = ({ status, answer }, what) => {
+    if (status >= 500) return new Stop("no_page");
+    if (status === 403 && !answer) return new Stop("program_refused", what); // from what stands in front of MitID
+    const code = answer && errorOf({ answer: { errors: [answer] } }).code;
+    return LOCKED_CODE.test(code ?? "") ? new Stop("locked") : unfamiliar(code, what);
+  };
 
   /** What the person must do next, and why the last thing was refused, if it was. */
   async function next(session, combinationId = "") {
@@ -100,9 +106,9 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     if (answer.flowCancelled) throw new Stop("ended_by_mitid");
     if (answer.terms) {
       report.terms = true;
-      throw changed("terms"); // it is not for us to accept them
+      throw new Stop("terms"); // it is not for us to accept them
     }
-    if (error && LOCKED.test(error.code)) throw new Stop("locked");
+    if (error && LOCKED_CODE.test(error.code)) throw new Stop("locked");
     return { ...answer, refused: error?.code };
   }
 
@@ -136,6 +142,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
   last.status = at.status;
   if (at.url.hostname !== service.mitid) throw at.status >= 500 ? new Stop("no_page") : changed("way to MitID");
   const first = at.url;
+  if (at.status === 403) throw new Stop("program_refused", "form");
   const form = at.status === 200 && forms(at).find(({ fields }) => fields.__RequestVerificationToken);
   if (at.status >= 500) throw new Stop("no_page");
   if (!form || form.to.hostname !== service.mitid) throw changed("form");
@@ -146,6 +153,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
   });
   last.status = at.status;
   if (at.status >= 500) throw new Stop("no_page");
+  if (at.status === 403) throw new Stop("program_refused", "initialize");
   let begun = at.status === 200 ? parsed(at.text) : null;
   if (typeof begun === "string") begun = parsed(begun); // it is JSON in a JSON string
   const aux = parsed(fromBase64(begun?.Aux, "Aux").toString("utf8"));
@@ -171,7 +179,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
 
   report.step = "code";
   let now = await next(session);
-  if (now.refused) throw changed("user refused");
+  if (now.refused) throw unfamiliar(now.refused, "user refused");
   const offered = Array.isArray(now.combinations) ? now.combinations : [];
   const known = (value) => (/^[\p{L}\d_-]{1,20}$/u.test(value) ? String(value) : "unexpected");
   report.combinations = offered.map((one) => [one?.id, ...(one?.combinationItems ?? []).map((item) => item?.name)].map(known).join(" ")).slice(0, 12);
@@ -193,7 +201,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     await prove("TOKEN", { app: "code-token-auth", init: "codetoken-init", prove: "codetoken-prove" }, now.nextAuthenticator, (srp, given) => codeProof(srp, { code, ...given }));
     now = await next(session);
     if (!now.refused) break;
-    if (now.refused !== "TOTP_INVALID") throw changed("code refused");
+    if (now.refused !== "TOTP_INVALID") throw unfamiliar(now.refused, "code refused");
     why = "wrong_code"; // MitID does not say when it was only too old
     if (attempt >= tries) throw new Stop(why);
     await choose();
@@ -204,7 +212,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
   report.step = "password";
   await prove("PASSWORD", { app: "password-auth", init: "init", prove: "password-prove" }, now.nextAuthenticator, (srp, given) => passwordProof(srp, { password: credentials.password, ...given }));
   now = await next(session);
-  if (now.refused) throw WRONG_PASSWORD.includes(now.refused) ? new Stop("wrong_password") : changed("password refused");
+  if (now.refused) throw WRONG_PASSWORD.includes(now.refused) ? new Stop("wrong_password") : unfamiliar(now.refused, "password refused");
   const ended = await mitid("PUT", `${CORE}/v1/authentication-sessions/${encodeURIComponent(text(now.nextSessionId, "nextSessionId"))}/finalization`, {});
   if (ended.status !== 200) throw refused(ended, "finalization");
 

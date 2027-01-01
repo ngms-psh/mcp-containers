@@ -176,7 +176,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     id,
     state,
     ...(state === "code" && { attempt, of: tries, last }),
-    ...(result && { ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {}, held: result.held ?? null }),
+    ...(result && { ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {}, held: result.held ?? null, error_code: result.errorCode ?? null, site: result.site ?? null }),
   });
 
   async function answer(request) {

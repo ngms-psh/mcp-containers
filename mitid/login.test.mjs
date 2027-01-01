@@ -163,8 +163,22 @@ test("a box about the password stops the login, also when it has words about the
 test("a box about something else is not a refused code", async () => {
   site.pages[`${MITID}/code`] = () => site.parts.box("Der skete en teknisk fejl.", "core.unavailable");
   const result = await login([CODE, CODE]);
-  assert.deepEqual([result.reason, result.errors[0].code], ["changed", "core.unavailable"]);
+  assert.deepEqual([result.reason, result.errorCode, result.errors[0].code], ["unknown_error", "core.unavailable", "core.unavailable"]);
   assert.deepEqual(fields(), ["user", "code"]);
+});
+
+test("new terms, and a program that MitID refuses, have their own reasons", async () => {
+  const code = site.pages[`${MITID}/code`];
+  site.pages[`${MITID}/code`] = () => `<h1>Nye vilkår</h1><script>fetch("${NEXT}", { method: "POST" })</script>`;
+  const next = site.pages[`${MITID}${NEXT}`];
+  site.pages[`${MITID}${NEXT}`] = () => JSON.stringify({ terms: { title: "secret" } });
+  const result = await login();
+  assert.equal(result.reason, "terms");
+  assert.ok(!JSON.stringify(result).includes("secret"));
+  Object.assign(site.pages, { [`${MITID}/code`]: code, [`${MITID}${NEXT}`]: next });
+  site.pages[`${MITID}/user`] = () => ({ html: "Access Denied", status: 403 });
+  site.pages["login.nemlog-in.dk/"] = () => ({ to: `https://${MITID}/user` });
+  assert.equal((await login()).reason, "program_refused");
 });
 
 test("nobody types the code", async () => {
