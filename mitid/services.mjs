@@ -1,6 +1,6 @@
 // The sites a person can log in to. The addresses are fixed here, and nobody who calls can add one.
 // Can be left out: `before`, the buttons before MitID, each clicked once. `check`, a path on `home` that tells whether
-// the person is logged in, without which it is enough to be back on `home`. `logOff`, what the button says.
+// the person is logged in, without which it is enough to be back on `home`. `logOff`, the path on `home` that logs off.
 // `way`, the only hosts the login may pass before something is typed, besides `mitid`. Without it: any in `allowed`.
 // `name`, what MitID calls the site. It is only for the log, because any page can say anything. The addresses decide.
 // `confirm`, a button on MitID's own address that opens the login.
@@ -20,7 +20,7 @@ export const SERVICES = {
     confirm: "#mitIDConfirmation",
     home: "www.sundhed.dk",
     check: { path: "/api/login/isloggedin", field: "IsLoggedIn" },
-    logOff: ["Log af", "Log ud"],
+    logOff: "/login/unsecure/logout.ashx", // what their own button opens. It goes by login.sundhed.dk and back
   },
   // Digital Post and e-Boks have the same login, which is the one of the e-Boks app. ../digital-post makes the address.
   // The pages have not been seen yet.
