@@ -54,7 +54,7 @@ export function mitidApi(site, { user, password }) {
     now.key = exchange(secret, sent.randomA.value);
     return json({ srpSalt: { value: now.key.salt }, randomB: { value: site.randomB ?? now.key.B }, ...more });
   };
-  const right = (sent, prefix, type, id) => sent.m1.value === now.key.proof(id) && sent.flowValueProof.value === signed(prefix, type, id);
+  const right = (sent, prefix, type, id, who = id) => sent.m1.value === now.key.proof(who) && sent.flowValueProof.value === signed(prefix, type, id);
   const salt = "00ff10aa";
   const refused = (name, number) => ({ errorCode: site.refusals[name] ?? name, message: "Example Person", userMessage: { supportErrorId: number } });
   return {
@@ -87,10 +87,10 @@ export function mitidApi(site, { user, password }) {
       }
       return site.m2 ? json({ m2: { value: site.m2 === "right" ? now.key.answer(sent.m1.value) : "wrong" } }) : { html: "", status: 204 };
     },
-    [`www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/${PASSWORD_ID}/init`]: init(pbkdf2Sync(password, Buffer.from(salt, "hex"), 20_000, 32, "sha256").toString("hex"), { pbkdf2Salt: { value: salt } }),
+    [`www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/${PASSWORD_ID}/init`]: (...asked) => init(pbkdf2Sync(password, Buffer.from(salt, "hex"), 20_000, 32, "sha256").toString("hex"), { pbkdf2Salt: { value: salt }, authenticatorId: site.authenticatorId })(...asked),
     [`www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/${PASSWORD_ID}/password-prove`]: (_, { json: sent }) => {
       site.passwords++;
-      if (right(sent, "flowValues", "PASSWORD", PASSWORD_ID)) now.step = "DONE";
+      if (right(sent, "flowValues", "PASSWORD", PASSWORD_ID, site.authenticatorId)) now.step = "DONE";
       else now.error = refused("PASSWORD_INVALID", "PWD123");
       return { html: "", status: 204 };
     },
