@@ -7,7 +7,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { chromium } from "playwright-core";
 
-import { APP, CODE, fakeSite, PASSWORD, USER } from "./fake.mjs";
+import { APP, CODE, fakeSite, NEXT, PASSWORD, USER } from "./fake.mjs";
 import { logIn, REASONS } from "./login.mjs";
 import { SERVICES } from "./services.mjs";
 
@@ -120,6 +120,52 @@ test("MitID can refuse the code after the password", async () => {
   assert.equal((await login([CODE, CODE])).ok, true);
 });
 
+const WARNING = "Engangskoden er forkert. Taster du forkert tre gange, bliver din kodeviser spærret.";
+const refusal = { code: "TOTP_INVALID", number: "TOK123" };
+
+test("after a refused code MitID shows a box with a button, and the second code can be right", async () => {
+  const { password, box } = site.parts;
+  for (const code of ["TOTP_INVALID", "something.new"]) {
+    site.pages[`${MITID}/code`] = (sent) => (sent.code === CODE ? password("") : box(WARNING, code));
+    const result = await login([WRONG, CODE]);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(result.asked.map(([attempt, last]) => [attempt, last]), [[1, null], [2, "wrong_code"]]);
+    assert.deepEqual(result.errors, [{ ...refusal, code }]);
+  }
+  assert.ok(!site.asked.includes(`${MITID}/skift`));
+});
+
+test("a box about the last code is a wrong code and not a lock, and the button is not pressed", async () => {
+  site.pages[`${MITID}/code`] = () => site.parts.box(WARNING, "TOTP_INVALID");
+  const result = await login([WRONG], { tries: 1 });
+  assert.deepEqual([result.reason, result.errors], ["wrong_code", [refusal]]);
+  assert.ok(!site.asked.includes(`${MITID}/igen`));
+  assert.ok(!JSON.stringify(result).includes("Example"));
+});
+
+for (const button of [true, false])
+  test(`a box that says it is locked stops the login, ${button ? "also with" : "and without"} a button`, async () => {
+    site.pages[`${MITID}/code`] = () => site.parts.box("Koden er forkert. Din kodeviser er midlertidigt spærret.", "TOTP_INVALID", button);
+    assert.equal((await login([WRONG, CODE])).reason, "locked");
+    assert.deepEqual(fields(), ["user", "code"]);
+  });
+
+test("a box about the password stops the login, also when it has words about the code", async () => {
+  for (const code of ["PASSWORD_INVALID", "something.new"]) {
+    site.typed.length = 0;
+    site.pages[`${MITID}/password`] = () => site.parts.box("Adgangskoden er forkert. Brug ikke din engangskode her.", code);
+    assert.equal((await login([CODE, CODE])).reason, "wrong_password");
+    assert.deepEqual(fields(), ["user", "code", "password"]);
+  }
+});
+
+test("a box about something else is not a refused code", async () => {
+  site.pages[`${MITID}/code`] = () => site.parts.box("Der skete en teknisk fejl.", "core.unavailable");
+  const result = await login([CODE, CODE]);
+  assert.deepEqual([result.reason, result.errors[0].code], ["changed", "core.unavailable"]);
+  assert.deepEqual(fields(), ["user", "code"]);
+});
+
 test("nobody types the code", async () => {
   assert.equal((await login([null])).reason, "no_code");
   never("code");
@@ -180,12 +226,11 @@ test("after something was typed, the log has nothing that a page says, and no ne
 
 /** MitID's answer about what comes next, which its page asks for. The order and the names are those of the real one. */
 function asksNext(page, ...answers) {
-  const path = "/mitid-core-client-backend/v2/authentication-sessions/secret-session/next";
   const was = site.parts[page];
-  const ask = answers.map((_, i) => `fetch("${path}?${page}=${i}", { method: "POST" });`).join("");
+  const ask = answers.map((_, i) => `fetch("${NEXT}?${page}=${i}", { method: "POST" });`).join("");
   site.pages[`${MITID}/${{ code: "user", password: "code" }[page]}`] = () => `${was("")}<script>${ask}</script>`;
-  const before = site.pages[MITID + path];
-  site.pages[MITID + path] = (sent, about) =>
+  const before = site.pages[MITID + NEXT];
+  site.pages[MITID + NEXT] = (sent, about) =>
     about.query.has(page)
       ? JSON.stringify({ errors: [], nextSessionId: "secret-next", nextAuthenticator: { authenticatorSessionFlowKey: "secret-flow", authenticatorSessionId: "secret-step", ...answers[about.query.get(page)] } })
       : before(sent, about);
