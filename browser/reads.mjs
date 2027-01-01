@@ -41,8 +41,8 @@ export const READS = {
   ),
   referrals: sundhed(`${JOURNAL}henvisninger/`, "DenNationaleHenvisningsformidling", [], () => "henvisninger"),
 };
-/** Asked for now and then, so the site does not log off while the person talks about what was read. */
-export const STAY = sundhed("", "minsideportal", [], () => "GetLoginInfo");
+/** One for each site that has it. Asked for now and then, so the site does not log off while the person talks about what was read. */
+export const STAYS = [sundhed("", "minsideportal", [], () => "GetLoginInfo")];
 
 const TAKES = { id: /^(?!\.+$)[\w.:-]{1,64}$/, from: /^\d{4}-\d\d-\d\d$/, to: /^\d{4}-\d\d-\d\d$/ };
 /** What the caller gave, or null when something is wrong or missing. Dates can be left out. */

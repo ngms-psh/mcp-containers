@@ -6,7 +6,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
-import { fields, given as asked, read, READS, STAY } from "./reads.mjs";
+import { fields, given as asked, read, READS, STAYS } from "./reads.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
 
 const IDLE_MS = 180_000; // nobody uses it. Shorter than the app stays on without calls
@@ -46,7 +46,7 @@ async function restore(page, address, session) {
 /** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
 const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
 
-export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, stayMs = STAY_MS, readMs = READ_MS, waitMs = WAIT_MS, launch = {}, context = {} }) {
+export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, stayMs = STAY_MS, readMs = READ_MS, waitMs = WAIT_MS, stays = STAYS, launch = {}, context = {} }) {
   const core = createRequire(import.meta.url);
   const { tools } = core("playwright-core/lib/coreBundle");
   const { StreamableHTTPServerTransport } = core("playwright-core/lib/utilsBundle");
@@ -115,7 +115,10 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     const time = Date.now();
     if (time - login.began > mostMs) next(() => close(login, "too_long"));
     else if (!login.busy && time - login.used > idleMs) next(() => close(login, "idle"));
-    else if (!login.busy && time - login.touched > stayMs && within(STAY.host, login.given.allowed)) readWith(login, "stay", STAY, {}, STAY_MAX_MS);
+    else if (!login.busy && time - login.touched > stayMs) {
+      const stay = stays.find(({ host }) => within(host, login.given.allowed));
+      if (stay) readWith(login, "stay", stay, {}, STAY_MAX_MS);
+    }
   }, Math.min(1_000, idleMs));
 
   /** Playwright MCP, on the login's own browser. */
