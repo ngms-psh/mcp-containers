@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { afterEach, test } from "node:test";
 
-import { CODE, PASSWORD, USER } from "./fake.mjs";
-import { browserApp, createServer, keyVault, postApp } from "./server.mjs";
+import { chromium } from "playwright-core";
+
+import { CODE, fakeSite, PASSWORD, USER } from "./fake.mjs";
+import { browserApp, createServer, keyVault, methods, postApp } from "./server.mjs";
 import { SERVICES } from "./services.mjs";
 
 const open = [];
@@ -32,7 +34,7 @@ async function start(options = {}) {
     return { ok: false, reason: last };
   };
   const credentials = async () => ({ user: USER, password: PASSWORD });
-  const url = await listen(createServer({ may: async () => 200, run, credentials, log: (line) => log.push(line), ...options }));
+  const url = await listen(createServer({ may: async () => 200, run: { browser: run, http: run }, credentials, log: (line) => log.push(line), ...options }));
   const call = async (method, path, data, headers = {}) => {
     const answer = await fetch(url + path, { method, headers, body: data && JSON.stringify(data) });
     const text = await answer.text();
@@ -170,7 +172,7 @@ test("a code counts as refused when the login stops before MitID has answered", 
     await new Promise((stop) => signal.addEventListener("abort", stop));
     return { ok: false, reason: "cancelled", step: "code" };
   };
-  const { call, until } = await start({ run });
+  const { call, until } = await start({ run: { browser: run } });
   for (const status of [202, 202, 423]) {
     const { id, status: got } = await call("POST", "/login", { service: "sundhed" });
     assert.equal(got, status);
@@ -319,7 +321,7 @@ test("the ID of the phone call is in the log, and the other apps get it too", as
     if (finish) return { ok: !(await finish({ state: "s", code: "c" })) };
     return { ok: true, held: await handOver({}) };
   };
-  const { call, until, log } = await start({ run, browser: browserApp(other, "r", env), finish: { eboks: postApp(other, "r", env) } });
+  const { call, until, log } = await start({ run: { browser: run }, browser: browserApp(other, "r", env), finish: { eboks: postApp(other, "r", env) } });
   const id = { "X-Correlation-Id": "bcdfghjkmn" };
   const one = await call("POST", "/login", { service: "sundhed", keep: true }, id);
   await until(one.id, "done");
@@ -328,4 +330,44 @@ test("the ID of the phone call is in the log, and the other apps get it too", as
   await until(two.id, "done");
   assert.deepEqual(got, [["DELETE", "/login"], ["POST", "/login"], ["DELETE", "/login"], ["POST", "/finish_login"]].map((call) => [...call, "bcdfghjkmn"]));
   assert.deepEqual(log.map((line) => JSON.parse(line).correlation_id), ["bcdfghjkmn", "bcdfghjkmn"]);
+});
+
+test("each way to log in is only itself", async () => {
+  for (const method of ["http", "browser"]) {
+    const site = await fakeSite();
+    let browsers = 0;
+    const counted = { launch: (options) => (browsers++, chromium.launch(options)) };
+    const run = methods({ chromium: counted, tunnel: site.tunnel, waitMs: 8_000, context: { ignoreHTTPSErrors: true } });
+    const http = run.http;
+    run.http = (options) => http({ trust: { rejectUnauthorized: false }, ...options });
+    const { call, until, log } = await start({ run });
+    const { id } = await call("POST", "/login", { service: "sundhed", method });
+    await until(id, "code");
+    await call("POST", `/login/${id}/code`, { code: CODE });
+    assert.equal((await until(id, "done")).ok, true);
+    assert.equal(JSON.parse(log[0]).method, method);
+    const requests = site.asked.filter((one) => one.endsWith("/initialize")).length;
+    assert.deepEqual([browsers, requests], method === "http" ? [0, 1] : [1, 0]);
+    site.close();
+  }
+});
+
+test("a way to log in that is not known, or that the service does not have, is refused", async () => {
+  const { call, runs } = await start({ browser: {} });
+  for (const more of [{ method: "automatic" }, { method: "toString" }, { method: null }, { method: "http", keep: true }, { service: "nordea", method: "http", start: "https://enablebanking.com/x" }])
+    assert.equal((await call("POST", "/login", { service: "sundhed", ...more })).status, 400, JSON.stringify(more));
+  assert.equal(runs.length, 0);
+});
+
+test("refused codes count together, whichever way they were typed", async () => {
+  const { call, until } = await start();
+  for (const method of ["http", "browser"]) {
+    const { id } = await call("POST", "/login", { service: "sundhed", method });
+    await until(id, "code");
+    await call("POST", `/login/${id}/code`, { code: "000000" });
+    if (method === "http") await until(id, "code");
+    await call("DELETE", `/login/${id}`);
+    await until(id, "done");
+  }
+  assert.equal((await call("POST", "/login", { service: "sundhed", method: "http" })).status, 423);
 });

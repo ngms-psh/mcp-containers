@@ -6,7 +6,7 @@ FROM browser
 WORKDIR /app/mitid
 COPY --from=browser /app/front/access.mjs /app/front/gate.mjs /app/front/site.mjs ./
 COPY --from=browser /app/front/node_modules ./node_modules
-COPY login.mjs server.mjs services.mjs ./
+COPY login.mjs login_http.mjs proof.mjs requests.mjs server.mjs services.mjs LICENSES ./
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "node", "server.mjs"]
 CMD []

@@ -50,8 +50,8 @@ export async function logInByHttp({ service, credentials, askForCode, tries = CO
 function seen({ url, status, typed, known }, credentials) {
   if (!url) return null;
   const secret = (part) => Object.values(credentials).some((value) => part.toLowerCase().includes(value.toLowerCase()));
-  const hidden = (part) => /\d{3}|%|.{35}/.test(part) || secret(part) || (typed && !known.has(part) && !/^[a-z0-9-]{2,30}$/.test(part));
-  return { host: url.hostname, path: url.pathname.split("/").map((part) => (part && hidden(part) ? "..." : part)).join("/"), status };
+  const hidden = (part, before) => /-sessions$/.test(before) || /\d{3}|%|.{35}/.test(part) || secret(part) || (typed && !known.has(part) && !/^[a-z0-9-]{2,30}$/.test(part));
+  return { host: url.hostname, path: url.pathname.split("/").map((part, i, all) => (part && hidden(part, all[i - 1]) ? "..." : part)).join("/"), status };
 }
 
 const text = (value) => {
@@ -194,7 +194,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
   await prove("PASSWORD", { app: "password-auth", init: "init", prove: "password-prove" }, now.nextAuthenticator, (srp, given) => passwordProof(srp, { password: credentials.password, ...given }));
   now = await next(session);
   if (now.refused) throw new Stop(WRONG_PASSWORD.includes(now.refused) ? "wrong_password" : "changed");
-  const ended = await mitid("PUT", `${CORE}/v1/authentication-sessions/${encodeURIComponent(text(now.nextSessionId))}/finalization`);
+  const ended = await mitid("PUT", `${CORE}/v1/authentication-sessions/${encodeURIComponent(text(now.nextSessionId))}/finalization`, {});
   if (ended.status !== 200) throw refused(ended);
 
   // Back to the site, as MitID's page would do it.
@@ -213,12 +213,16 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     last.status = status;
     return status === 200 ? parsed(body)?.[service.check.field] : null;
   };
-  if (!(await until(async () => (await isIn()) === true, Math.min(waitMs, 10_000), signal))) throw new Stop("changed");
-  time("loggedIn");
+  const inside = await until(async () => (await isIn()) === true, Math.min(waitMs, 10_000), signal);
+  if (inside) time("loggedIn");
 
   report.step = "off";
   report.loggedOff = false;
   await web.open(new URL(service.logOff, home));
   report.loggedOff = await until(async () => (await isIn()) === false, 5_000, signal);
   if (signal?.aborted) throw new Stop("cancelled");
+  if (!inside) {
+    report.step = "home";
+    throw new Stop("changed");
+  }
 }

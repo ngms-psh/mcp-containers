@@ -9,6 +9,7 @@
 // `app`, where the login ends, when that is an address of an app, which a browser can't open. The one-time code in it
 // is given to our own app that began the login, and nothing else is.
 // `starts` has the hosts where a caller may choose the first address, for a site that gives a new one each time.
+// `http`, when the login also works without a browser.
 export const SERVICES = {
   sundhed: {
     // What the button "Log på" on sundhed.dk opens.
@@ -20,6 +21,7 @@ export const SERVICES = {
     confirm: "#mitIDConfirmation",
     home: "www.sundhed.dk",
     check: { path: "/api/login/isloggedin", field: "IsLoggedIn" },
+    http: true,
     logOff: "/login/unsecure/logout.ashx", // what their own button opens. It goes by login.sundhed.dk and back
   },
   // Digital Post and e-Boks have the same login, which is the one of the e-Boks app. ../digital-post makes the address.

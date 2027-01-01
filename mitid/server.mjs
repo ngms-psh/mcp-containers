@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { entra } from "./access.mjs";
 import { within } from "./gate.mjs";
 import { CODE_TRIES, logIn } from "./login.mjs";
+import { logInByHttp } from "./login_http.mjs";
 import { SERVICES } from "./services.mjs";
 
 const CODE_MS = 180_000; // to find the code display and type the code
@@ -95,7 +96,13 @@ export function postApp(url, resource, env = process.env, { giveMs = 90_000 } = 
   };
 }
 
-/** `run` is logIn with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
+/** The ways to log in. None of them ever goes on to another. */
+export const methods = (always) => ({
+  browser: (options) => logIn({ ...always, ...options }),
+  http: ({ handOver, finish, ...options }) => logInByHttp({ tunnel: always.tunnel, ...options }),
+});
+
+/** `run` has the ways to log in by their names, each with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
  *  for each service with `app`, what takes its one-time code. */
 export function createServer({ may, run, credentials, check, browser, finish = {}, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
@@ -108,7 +115,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     refusedAt = clock();
   }
 
-  function begin(name, keep, more, correlation) {
+  function begin(name, method, keep, more, correlation) {
     now?.stop.abort();
     const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
@@ -147,7 +154,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
           return signal.aborted ? null : id;
         };
         result = found
-          ? await run({ service, credentials: found, askForCode: askWhenReady, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal })
+          ? await run[method]({ service, credentials: found, askForCode: askWhenReady, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal })
           : { ok: false, reason: "no_login" };
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
@@ -160,7 +167,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       login.state = "done";
       login.result = result;
       setTimeout(() => now === login && (now = null), KEEP_MS).unref();
-      log(JSON.stringify({ service: name, codes: login.attempt, ...result, ...(result.held && { held: true }), correlation_id: correlation }));
+      log(JSON.stringify({ service: name, method, codes: login.attempt, ...result, ...(result.held && { held: true }), correlation_id: correlation }));
     })();
     return login;
   }
@@ -178,8 +185,10 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     if (method === "GET" && root === "health" && id === undefined) return [200, { ok: true }];
     if (root !== "login" || more.length) return [404];
     if (method === "POST" && id === undefined) {
-      const { service, keep = false, start, stop } = await body(request);
+      const { service, method: way = "browser", keep = false, start, stop } = await body(request);
       if (!Object.hasOwn(services, service ?? "")) return [400];
+      if (!Object.hasOwn(run, way)) return [400];
+      if (way === "http" && (!services[service].http || keep)) return [400];
       if (start !== undefined && !isIn(start, services[service].starts ?? [])) return [400];
       if (!start && !services[service].start) return [400];
       if (services[service].app && (keep || !finish[service])) return [400];
@@ -190,7 +199,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       if (LIMITS.some(([most, ms]) => since(ms).length >= most)) return [429];
       begun = since(LIMITS.at(-1)[1]);
       begun.push(clock());
-      now = begin(service, keep, { ...(start && { start }), ...(stop && { stop }) }, correlationId(request));
+      now = begin(service, way, keep, { ...(start && { start }), ...(stop && { stop }) }, correlationId(request));
       return [202, shown(now)];
     }
     const login = now;
@@ -266,7 +275,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const tunnel = process.env.TUNNEL || "http://127.0.0.1:3128";
   createServer({
     may: entra({ tenant: process.env.TENANT_ID, audience: process.env.CLIENT_ID, callers: JSON.parse(process.env.CALLERS || "{}") }),
-    run: (options) => logIn({ chromium, tunnel, ...options }),
+    run: methods({ chromium, tunnel }),
     credentials: keyVault(process.env.VAULT_URL),
     browser: process.env.BROWSER_URL && browserApp(process.env.BROWSER_URL, process.env.BROWSER_RESOURCE),
     finish: process.env.DIGITAL_POST_URL ? { eboks: postApp(process.env.DIGITAL_POST_URL, process.env.DIGITAL_POST_RESOURCE) } : {},
