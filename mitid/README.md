@@ -1,14 +1,15 @@
 # mitid
 
-Logs a person in with MitID and a code display, in our own [browser](../browser), on the sites in `services.mjs`. For now that is sundhed.dk and Nordea, where only the way to MitID has a recipe and the pages have not been seen yet. All of the browser's traffic goes through the [tunnel](../tunnel) in the same app.
+Logs a person in with MitID and a code display, in our own [browser](../browser), on the sites in `services.mjs`. For now that is sundhed.dk, Nordea and e-Boks. The pages of the last two have not been seen yet, and for Nordea only the way to MitID has a recipe. All of the browser's traffic goes through the [tunnel](../tunnel) in the same app.
 
-The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. It then either logs off again and tells whether it worked, or hands the open login over to the [browser](../browser), which can go on with it.
+The person gives the code from the code display while the login waits. The user ID and the password come from the key vault. It then either logs off again and tells whether it worked, or hands the open login over to the [browser](../browser), which can go on with it. The login at e-Boks does neither: it ends at an address of an app, and only the one-time code in it is given to [`digital-post`](../digital-post).
 
 - **Only its own sites.** The addresses are fixed in `services.mjs`. A small proxy in front of the tunnel ([`gate.mjs`](../browser/gate.mjs)) stops everything else, also redirects.
 - **Nothing is typed before two checks:** that the address is MitID's, and that MitID says which site the login is to. They are done again before every field.
 - **At most two codes and one password.** Three wrong codes in a row lock a code display for a while.
 - **It never works around MitID.** If MitID wants a QR code, refuses the browser or shows a page we do not know, the login stops.
 - **An open login goes to one place, once.** Only the app at `BROWSER_URL` gets it. The caller gets an ID, never the login itself, and it is only in memory. The user ID, the password and the code are not in it. If it can't be handed over, it is logged off.
+- **A one-time code goes to the app that began the login, once.** Only that app has the other half, so the code alone opens nothing. What it gives is never seen here, and the caller only learns whether it worked.
 - **What was typed is never written down.** The log and the answers have the reason, the step, the time and MitID's own words, but nothing else from the page. When it stops, the log also has the host, and never the rest of the address. No pictures are taken.
 - **It checks who calls.** [`access.mjs`](../browser/access.mjs) checks the signature, issuer, audience, tenant and time of the token from Entra ID, and what that identity may do. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
 
@@ -23,6 +24,7 @@ Keep it to one container, because it holds one login at a time.
 | `CLIENT_ID` | The app registration of this container. It must use version 2 tokens |
 | `CALLERS` | What each identity may do, by its object ID: `{"<object id>": ["login", "check"]}`. Everyone else gets `403` |
 | `BROWSER_URL`, `BROWSER_RESOURCE` | The app with [`browser`](../browser), and its app ID URI. It must give the identity of this app `hand_over`. Without them no login can be kept open |
+| `DIGITAL_POST_URL`, `DIGITAL_POST_RESOURCE` | The app with [`digital-post`](../digital-post), and its app ID URI. It must give the identity of this app `finish_login`. Without them there is no login to e-Boks |
 | `TUNNEL` | The address of the tunnel. `http://127.0.0.1:3128` if not set |
 | `CHECK` | Where the tunnel tests its WireGuard file. `http://127.0.0.1:8081/check` if not set |
 
@@ -33,14 +35,14 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 | | |
 | --- | --- |
 | `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after 3 in a minute or 30 in an hour, and `423` for ten minutes after two refused codes in a row, also when they were in different logins, because three lock the MitID for a while. The counts are in memory, so they start over with the container |
-| ...with `"keep": true` | Hands the open login over instead of logging off. `stop` is an address, outside the site's own, where the site sends the person when all is done. The browser stops there and tells the address |
+| ...with `"keep": true` | Hands the open login over instead of logging off. `stop` is an address, outside the site's own, where the site sends the person when all is done. The browser stops there and tells the address. Not for e-Boks |
 | ...with `start` | Another first address, for a site that gives a new one each time. Its host must be in `starts` in `services.mjs`, and a site without an address of its own can't do without it |
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |
 | `POST /login/{id}/code` | `{"code": "123456"}`, when `state` is `code` |
 | `DELETE /login/{id}` | Stops it, also when it has been handed over |
 | `POST /check` | Is passed on to the tunnel, with the answer as it is. The tunnel only answers inside the app |
 
-`state` is `starting`, `code` (MitID is ready for a code, and has 3 minutes to get it), `checking` or `done`. With `code` comes `attempt`, and `last` is why the code before was refused. With `done` comes `ok`, `logged_off`, `held`, which is the ID in the browser of a login that was handed over, and `reason`, which is one of `REASONS` in `login.mjs`, or `no_login` when the key vault has none. For a site without `check`, `ok` only means that the person came back to the site. `times` has the seconds until MitID was ready for the code and until the person was logged in.
+`state` is `starting`, `code` (MitID is ready for a code, and has 3 minutes to get it), `checking` or `done`. With `code` comes `attempt`, and `last` is why the code before was refused. With `done` comes `ok`, `logged_off`, `held`, which is the ID in the browser of a login that was handed over, and `reason`, which is one of `REASONS` in `login.mjs`, or `no_login` when the key vault has none. For a site without `check`, `ok` only means that the person came back to the site, and for e-Boks that `digital-post` could use the one-time code. `times` has the seconds until MitID was ready for the code and until the person was logged in.
 
 ## Tests
 

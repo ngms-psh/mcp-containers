@@ -23,7 +23,8 @@ export const REASONS = {
   locked: "MitID says that something is blocked",
   changed: "the page is not one we know",
   cancelled: "someone stopped it",
-  not_handed_over: "the browser that should have the login did not get it, or the site did not accept it there",
+  not_handed_over: "the app that should have the login did not get it, or the site did not accept it there",
+  service_down: "the login could not be finished, and a new one does not help right now",
   failed: "an error in this program",
 };
 
@@ -49,8 +50,10 @@ class Stop extends Error {
  * called when MitID is ready for the code. `last` is why the one before was refused.
  * `handOver(login)` gets the open login and gives its ID in the other browser, or null. Without it
  * the login is logged off again.
+ * `finish({ state, code })` is for a service with `app`, and gives null when our own app could use the one-time code,
+ * and otherwise a reason. It is not stopped once it has begun, because the code is then used.
  */
-export async function logIn({ chromium, service, credentials, askForCode, handOver, tries = CODE_TRIES, tunnel, signal, ...options }) {
+export async function logIn({ chromium, service, credentials, askForCode, handOver, finish, tries = CODE_TRIES, tunnel, signal, ...options }) {
   const { waitMs = 30_000, stuckMs = 5_000, launch = {}, context = {} } = options;
   const began = Date.now();
   const report = { step: "network", words: [], times: {} };
@@ -73,7 +76,7 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
       await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context })
     ).newPage();
     page.setDefaultTimeout(5_000);
-    await steps({ page, service, credentials, askForCode, handOver, tries, signal, waitMs, stuckMs, report, time });
+    await steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, report, time });
     delete report.host; // only said when it stops
     return { ok: true, ...report };
   } catch (error) {
@@ -86,19 +89,22 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
   }
 }
 
-async function steps({ page, service, credentials, askForCode, handOver, tries, signal, waitMs, stuckMs, report, time }) {
+async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, report, time }) {
   const onMitid = () => {
     const url = new URL(page.url());
     return url.protocol === "https:" && (service.mitid.startsWith(".") ? url.hostname.endsWith(service.mitid) : url.hostname === service.mitid);
   };
   const atHome = () => {
     const { hostname } = new URL(page.url());
+    if (service.app) return Boolean(ended);
     return service.home ? hostname === service.home : within(hostname, service.allowed) && !onMitid();
   };
   let going = ""; // where the page was last sent
+  let ended = null; // the address of the app, when the login ends at one
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
       going = request.url();
+      if (service.app && going.split("?")[0] === service.app) ended = new URL(going);
       report.host = new URL(going).hostname; // never the rest of the address
     }
   });
@@ -115,7 +121,8 @@ async function steps({ page, service, credentials, askForCode, handOver, tries, 
   async function wait(looks, elsewhere = () => null) {
     let found, stuck;
     await wanted(async () => {
-      if (!onMitid()) return (found = await elsewhere()) || refused();
+      // The browser stays on the page it had when it is sent to an app.
+      if (ended || !onMitid()) return (found = await elsewhere()) || refused();
       const said = await text();
       report.words = WORDS.filter((word) => said.toLowerCase().includes(word));
       for (const look of looks) if ((found = await look(said))) return true;
@@ -230,6 +237,14 @@ async function steps({ page, service, credentials, askForCode, handOver, tries, 
     if (!last.endsWith("_code") || attempt >= tries) throw new Stop(last);
   }
 
+  if (service.app) {
+    report.step = "hand_over";
+    const [state, code] = ["state", "code"].map((name) => ended.searchParams.get(name));
+    if (!state || !code) throw new Stop("not_handed_over");
+    const failed = await finish({ state, code }).catch(() => "service_down");
+    if (failed) throw new Stop(failed);
+    return time("loggedIn");
+  }
   report.step = "home";
   if (service.check && !(await wanted(async () => (await loggedIn(page, service.check)) === true, waitMs))) throw new Stop("changed");
   time("loggedIn");

@@ -73,8 +73,27 @@ export function browserApp(url, resource, env = process.env, { readyMs = 90_000,
   return { ready, give, drop };
 }
 
-/** `run` is logIn with everything but the service, the credentials and the code. `browser` can hold a login that stays open. */
-export function createServer({ may, run, credentials, check, browser, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
+/**
+ * Gives the one-time code of a login to the app with ../digital-post, which began it. It works once, so it is only
+ * sent once. What comes back when it is used stays there, and here we only learn whether it worked, or if it helps to
+ * log in again.
+ */
+export function postApp(url, resource, env = process.env, { giveMs = 90_000 } = {}) {
+  return async ({ state, code }) => {
+    const answer = await fetch(`${url.replace(/\/$/, "")}/finish_login`, {
+      method: "POST",
+      body: JSON.stringify({ state, code }),
+      headers: { Authorization: `Bearer ${await identity(resource, env)}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(giveMs),
+    });
+    const { error = "no_answer" } = answer.ok ? { error: null } : await answer.json().catch(() => ({}));
+    return error && (["login_failed", "unknown_login"].includes(error) ? "not_handed_over" : "service_down");
+  };
+}
+
+/** `run` is logIn with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
+ *  for each service with `app`, what takes its one-time code. */
+export function createServer({ may, run, credentials, check, browser, finish = {}, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
   let begun = []; // when the logins of the last hour began
   let refused = 0; // codes in a row, also from one login to the next
@@ -119,7 +138,7 @@ export function createServer({ may, run, credentials, check, browser, services =
           return signal.aborted ? null : id;
         };
         result = found
-          ? await run({ service, credentials: found, askForCode, handOver: keep ? handOver : undefined, tries: login.tries, signal })
+          ? await run({ service, credentials: found, askForCode, handOver: keep ? handOver : undefined, finish: finish[name], tries: login.tries, signal })
           : { ok: false, reason: "no_login" };
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
@@ -154,6 +173,7 @@ export function createServer({ may, run, credentials, check, browser, services =
       if (!Object.hasOwn(services, service ?? "")) return [400];
       if (start !== undefined && !isIn(start, services[service].starts ?? [])) return [400];
       if (!start && !services[service].start) return [400];
+      if (services[service].app && (keep || !finish[service])) return [400];
       if (typeof keep !== "boolean" || (keep && !browser)) return [400];
       if (stop !== undefined && (!keep || !isHttps(stop) || isIn(stop, services[service].allowed))) return [400];
       if (refused >= CODE_TRIES && clock() - refusedAt < REFUSED_MS) return [423];
@@ -240,6 +260,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     run: (options) => logIn({ chromium, tunnel, ...options }),
     credentials: keyVault(process.env.VAULT_URL),
     browser: process.env.BROWSER_URL && browserApp(process.env.BROWSER_URL, process.env.BROWSER_RESOURCE),
+    finish: process.env.DIGITAL_POST_URL ? { eboks: postApp(process.env.DIGITAL_POST_URL, process.env.DIGITAL_POST_RESOURCE) } : {},
     check: process.env.CHECK || "http://127.0.0.1:8081/check",
   }).listen(8080, () => console.log("ready"));
 }
