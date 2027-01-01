@@ -120,6 +120,41 @@ test("MitID can refuse the code after the password", async () => {
   assert.equal((await login([CODE, CODE])).ok, true);
 });
 
+/** What MitID's own program shows after an error: a box and a button, and no field until the button is pressed. */
+const box = (text, button = true) =>
+  `<h2 class=mitid-core-authenticator__header>MitID kodeviser</h2><div class="mitid-notification__content mitid-notification--error" role=alert><p>${text}<div class=mitid-notification__support>(TOK123)</div></div>
+  ${button ? "<button id=mitid-retry-button onclick=\"location='/igen'\">Prøv igen</button>" : ""}<a href=/skift>Skift MitID identifikationsmiddel</a>`;
+const WARNING = "Engangskoden er forkert. Taster du forkert tre gange, bliver din kodeviser spærret.";
+
+test("after a refused code MitID shows a box with a button, and the second code can be right", async () => {
+  const { password, code } = site.parts;
+  site.pages[`${MITID}/code`] = (sent) => (sent.code === CODE ? password("") : box(WARNING));
+  site.pages[`${MITID}/igen`] = () => code("");
+  const result = await login([WRONG, CODE]);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.asked.map(([attempt, last]) => [attempt, last]), [[1, null], [2, "wrong_code"]]);
+  assert.deepEqual(fields(), ["user", "code", "code", "password"]);
+});
+
+test("a box about the last code is a wrong code and not a lock, and the button is not pressed", async () => {
+  site.pages[`${MITID}/code`] = () => box(WARNING);
+  const result = await login([WRONG], { tries: 1 });
+  assert.deepEqual([result.reason, result.saw.message], ["wrong_code", "TOK123"]);
+  assert.ok(!site.asked.includes(`${MITID}/igen`));
+});
+
+test("a box without the button is a lock", async () => {
+  site.pages[`${MITID}/code`] = () => box("Koden er forkert. Din kodeviser er midlertidigt spærret.", false);
+  assert.equal((await login([WRONG, CODE])).reason, "locked");
+  assert.deepEqual(fields(), ["user", "code"]);
+});
+
+test("a box about the password stops it, and the password is not typed again", async () => {
+  site.pages[`${MITID}/password`] = () => box("Adgangskoden er forkert. Taster du forkert for mange gange, bliver den spærret.").replace("MitID kodeviser", "Adgangskode");
+  assert.equal((await login([CODE, CODE])).reason, "wrong_password");
+  assert.deepEqual(fields(), ["user", "code", "password"]);
+});
+
 test("nobody types the code", async () => {
   assert.equal((await login([null])).reason, "no_code");
   never("code");

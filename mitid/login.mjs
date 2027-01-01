@@ -39,6 +39,7 @@ const EXPIRED = /udløbet|for gammel/i;
 const WRONG = /forkert|ugyldig|ikke korrekt|ikke gyldig|findes ikke|prøv igen/i;
 const TEXT = 'input:not([type]), input[type="text"], input[type="tel"], input[type="number"]';
 const PASSWORD = 'input[type="password"]';
+const RETRY = "#mitid-retry-button"; // what MitID shows after an error when one may try again. There is no field until it is pressed
 
 const MITID = ["mitid.dk"];
 const NEXT = /\/authentication-sessions\/([^/]+)\/next$/; // where MitID's page asks what the person must do next
@@ -139,7 +140,9 @@ async function seen(page, { url, typed, known, secrets }) {
   const each = async (selector, tell) => (await Promise.all(page.frames().map((frame) => frame.locator(selector).evaluateAll(tell).catch(() => [])))).flat(); // prettier-ignore
   const classes = await each('[class*="mitid-"]:visible', (all) => all.flatMap((one) => [...one.classList]));
   const fields = await each("input:visible", (all) => all.map((one) => `${one.type}${self === top ? "" : " in a frame"}`));
-  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), fields: fields.slice(0, 12) };
+  const numbers = await each(".mitid-notification__support:visible", (all) => all.map((one) => one.textContent.replace(/[()\s]/g, "")));
+  const message = numbers.find((one) => /^[A-Z]{2,6}\d{2,6}$/.test(one)); // MitID's own number for what the page says
+  return { host: hostname, path, ...(message && { message }), parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), fields: fields.slice(0, 12) };
 }
 
 async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
@@ -279,6 +282,14 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     }
   }
 
+  const mayRetry = async () => onMitid() && page.locator(RETRY).isVisible().catch(() => false);
+  let retried = 0;
+  async function retry() {
+    if (Date.now() - retried < againMs || !(await mayRetry())) return;
+    await page.locator(RETRY).click({ timeout: 2_000 }).catch(() => {});
+    retried = Date.now();
+  }
+
   /** Why MitID wants the code again. An old message can still be there just after a new code. */
   function codeRefused(before) {
     const sent = Date.now();
@@ -286,6 +297,8 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     return async (said) => {
       const reason = EXPIRED.test(said) ? "expired_code" : WRONG.test(said) ? "wrong_code" : null;
       if (!reason) gone = true;
+      // The text can warn about a lock. It is not one when one may try again.
+      if (reason && (await mayRetry())) return { again: reason };
       if (!reason || !(gone || Date.now() - sent > 4_000) || !(await codeField(said))) return null;
       return { again: LOCKED.test(said) ? "locked" : reason };
     };
@@ -317,6 +330,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     empty = 0;
     let fields = await wait([
       codeField,
+      retry,
       async (said) => {
         if (!(await userField(said))) await chooseCodeDisplay(said);
         else if (WRONG.test(said)) throw new Stop("wrong_user");
@@ -338,7 +352,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
       report.step = "password";
       await enter(await passwordField(await text()), credentials.password, /godkend|fortsæt/i);
       next = await wait(
-        [again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }],
+        [async (said) => WRONG.test(said) && !/engangskode/i.test(said) && (await mayRetry()) && { again: "wrong_password" }, again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }],
         () => atHome() && {},
       );
     }
