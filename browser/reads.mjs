@@ -133,7 +133,8 @@ const WORDS = new Set(
   klinik laboratorie laboratorieresultater laboratoriesvar liste modtager oprettet overskrift producent proeve proevenummer proevesvar
   proevetagning reference region rekvirent rekvisition resultat resultatdato resultater speciale svar svaroversigt titel udloeb
   undersoegelse vaerdi vurdering
-  aarsag aktivt antal dato dosering form id kode laegemiddel navn slut start status stof styrke tekst type`.split(/\s+/),
+  aarsag aktivt antal dato dosering form id kode laegemiddel navn slut start status stof styrke tekst type
+  aabnet kvitteret laest marked markeret new ny nye nyt opened read seen set ulaest unseen viewed vist`.split(/\s+/),
 );
 
 const shown = (name) => {
