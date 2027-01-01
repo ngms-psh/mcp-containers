@@ -12,7 +12,7 @@ const sundhed = (page, app, path) => ({
   path: (now) => `/app/${app}/api/v1/${typeof path === "string" ? path : path(now)}`,
 });
 
-const day = (time) => time.toISOString().slice(0, 10);
+const day = (time) => time.toLocaleDateString("sv", { timeZone: "Europe/Copenhagen" }); // as 2027-01-31
 /** The last twelve months. */
 const results = (now) => {
   const from = new Date(now);
@@ -71,8 +71,8 @@ const WORDS = new Set(
   organization package page paused period prescription prescriptions reason result results route short size source start started
   status stop stopped strength structured substance substances substitution text time title to total treatment type unit unstructured
   updated url valid value version warning
-  abnormal address analysis answer batch booster city clinic connected correction covered delivery department disease diseases
-  dispensed dispensing dispensings doctor effectuated expires group high history hospital interval laboratory low lot normal orderer
+  address allowed analysis answer batch booster city clinic connected correction covered delivery department disease diseases
+  dispensed dispensing dispensings doctor effectuated expires group history hospital interval laboratory lot normal orderer
   person pharmacy place planned program programme range reference referral referrals remaining report requester sample self specialty
   test unread vaccination vaccinations vaccine vaccines week year
   afdeling afsender aktiv analyse analyser analysetype besked beskrivelse enhed gruppe henvisende henvisning henvisninger hospital
