@@ -1,6 +1,6 @@
 // What proves to MitID that one has the code and the password, without sending either. It is SRP-6a with MitID's own
 // details, and only Node's own crypto. Written after mitid_connect and nickknissen/aula (see LICENSES), and checked against
-// MitID's own program for the code.
+// MitID's own programs for the code and the password.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 
 const N = BigInt(
@@ -91,7 +91,8 @@ export function hashPassword(password, salt) {
   return pbkdf2Sync(password, Buffer.from(salt, "hex"), ROUNDS, 32, "sha256").toString("hex");
 }
 
-export function passwordProof(srp, { password, passwordSalt, salt, randomB, step, session }) {
-  const { key, m1, m2 } = srp.prove({ password: hashPassword(password, passwordSalt), salt, randomB, id: step.id });
+/** MitID's own program uses `authenticatorId` in place of the session's ID if MitID sends one. Only for the password. */
+export function passwordProof(srp, { password, passwordSalt, salt, randomB, authenticatorId, step, session }) {
+  const { key, m1, m2 } = srp.prove({ password: hashPassword(password, passwordSalt), salt, randomB, id: authenticatorId || step.id });
   return { m1, m2, flowValueProof: sign(`flowValues${key}`, context(step, session)) };
 }

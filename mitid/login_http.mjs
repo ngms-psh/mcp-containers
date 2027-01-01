@@ -119,7 +119,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     spent -= performance.now();
     let proof;
     try {
-      const given = { salt: init.answer.srpSalt?.value, passwordSalt: init.answer.pbkdf2Salt?.value, randomB: init.answer.randomB?.value, step, session: about };
+      const given = { salt: init.answer.srpSalt?.value, passwordSalt: init.answer.pbkdf2Salt?.value, randomB: init.answer.randomB?.value, authenticatorId: init.answer.authenticatorId, step, session: about };
       proof = makeProof(srp, given);
     } catch {
       throw changed(`${paths.init} numbers`); // the error could hold something private

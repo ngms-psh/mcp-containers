@@ -54,6 +54,11 @@ test("a wrong password is only tried once", async () => {
   assert.deepEqual([result.reason, result.step, site.passwords, site.session], ["wrong_password", "password", 1, false]);
 });
 
+test("the proof of the password is about the authenticator, when MitID says which", async () => {
+  site.authenticatorId = "authenticator-secret";
+  assert.equal((await login()).ok, true);
+});
+
 test("it is not asked for a code before MitID is ready for one", async () => {
   const user = await login([CODE], { credentials: { user: "nobody-known", password: PASSWORD } });
   assert.deepEqual([user.reason, user.asked], ["wrong_user", []]);
