@@ -7,7 +7,7 @@ import { entra } from "./access.mjs";
 
 const MOST = 65_536; // characters in a call
 const LOGIN_MOST = 5_000_000; // characters in a login that is handed over
-const LOGIN = /^\/login\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/mcp)?$/;
+const LOGIN = /^\/login\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/mcp|\/read\/[a-z_]{1,40})?$/;
 const METHODS = ["initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call"];
 const PASS_ON = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-session-id"];
 const PASS_BACK = ["content-type", "mcp-session-id"];
@@ -131,9 +131,10 @@ export function createFront({ may, mcp, logins, tunnel, check, log = console.log
 
   /** What to do with an open login, which is not in the list of routes because of its ID. */
   function forLogin(method, url) {
-    const [, id, mcpToo] = LOGIN.exec(url) ?? [];
+    const [, id, what] = LOGIN.exec(url) ?? [];
     if (!id) return [];
-    if (mcpToo) return ["GET", "POST", "DELETE"].includes(method) ? ["browse", (request, response) => toMcp(request, response, `${logins}/${id}/mcp`, keepsOpen)] : [];
+    if (what?.startsWith("/read/")) return method === "GET" ? ["browse", (request, response) => toLogins(request, response, `/${id}${what}`)] : [];
+    if (what) return ["GET", "POST", "DELETE"].includes(method) ? ["browse", (request, response) => toMcp(request, response, `${logins}/${id}/mcp`, keepsOpen)] : [];
     return ["GET", "DELETE"].includes(method) ? ["browse", (request, response) => toLogins(request, response, `/${id}`)] : [];
   }
 
@@ -154,7 +155,7 @@ export function createFront({ may, mcp, logins, tunnel, check, log = console.log
     const status = await may(request, what).catch(() => 503);
     if (status !== 200) return response.writeHead(status).end();
     const began = Date.now();
-    const path = request.url.replace(LOGIN, (_, id, mcpToo = "") => `/login/{id}${mcpToo}`);
+    const path = request.url.replace(LOGIN, (_, id, what = "") => `/login/{id}${what}`);
     // MCP also pings and lists its tools. That tells nothing, unless it fails.
     response.on("close", () => {
       const status = response.writableFinished ? response.statusCode : 499; // the caller gave up

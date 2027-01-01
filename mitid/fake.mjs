@@ -22,6 +22,7 @@ export async function fakeSite() {
   const site = {
     typed: [], // what the site received, as [host, field, value]
     asked: [], // every address asked for
+    card: '[{"Drug": "Hemmelig-medicin", "Dosage": {"Text": "1 tablet"}}]', // what the API of the medicine card answers
     up: true,
     service: "Sundhed.dk",
     code: CODE, // the one that is right
@@ -80,6 +81,10 @@ export async function fakeSite() {
         };</script>`,
     }),
     "www.sundhed.dk/medicin": (_, { cookie }) => (cookie ? "<h1>Medicinkort</h1><a href=https://www.example.com/>Andet sted</a>" : "<h1>Log ind</h1>"),
+    // As on sundhed.dk, the API wants a header that the page has made.
+    "www.sundhed.dk/borger/min-side/min-sundhedsjournal/medicinkortet/": () => `<script>fetch("/app/medicinkort2borger/api/v1/ordinations/overview/", { headers: { "x-page": "made-here" } })</script>`,
+    "www.sundhed.dk/app/medicinkort2borger/api/v1/ordinations/overview/": () => "{}",
+    "www.sundhed.dk/app/medicinkort2borger/api/v1/ordinations/": (_, { cookie, headers }) => (cookie && headers["x-page"] === "made-here" ? site.card : "<h1>Log ind</h1>"),
     "www.sundhed.dk/login/unsecure/logout.ashx": () => ({ to: "https://login.sundhed.dk/Auth/Logout" }),
     "login.sundhed.dk/Auth/Logout": () => {
       if (site.logsOff) site.session = false;
@@ -112,7 +117,7 @@ export async function fakeSite() {
     const sent = {};
     for (const [name, value] of new URLSearchParams(text)) sent[name] = (sent[name] ?? "") + value;
     for (const [name, value] of Object.entries(sent)) site.typed.push([host, name, value]);
-    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]) };
+    const about = { cookie: (request.headers.cookie ?? "").includes(SID), moved: Boolean(request.headers["x-moved"]), headers: request.headers };
     if (about.moved) site.onMoved?.();
     const made = (site.pages[host + path] ?? page[host + path])?.(sent, about);
     if (made?.to) return response.writeHead(303, { Location: made.to }).end();
