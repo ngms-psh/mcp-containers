@@ -37,6 +37,7 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+// The first login is closed before the next is handed over, and that takes more than a second on a busy computer.
 /** Both apps. `roles` is what each token may do in the browser's app. */
 async function start({ roles = { mitid: ["hand_over"], server: ["browse"] }, holds = {}, reach = true } = {}) {
   const context = { ignoreHTTPSErrors: true };
@@ -49,7 +50,7 @@ async function start({ roles = { mitid: ["hand_over"], server: ["browse"] }, hol
     may: async () => 200,
     run: (options) => logIn({ chromium, tunnel: site.tunnel, waitMs: 4_000, context, ...options }),
     credentials: async () => ({ user: USER, password: PASSWORD }),
-    browser: browserApp(reach ? front : "http://127.0.0.1:1", "api://browser", env, { readyMs: 1_000 }),
+    browser: browserApp(reach ? front : "http://127.0.0.1:1", "api://browser", env, { readyMs: reach ? 20_000 : 1_000 }),
     services: { ...SERVICES, bank: BANK },
     log: (line) => log.push(line),
   })); // prettier-ignore
@@ -175,6 +176,7 @@ test("a login is not kept for ever, and a new one takes its place", async () => 
   const { login, held } = await start({ holds: { mostMs: 6_000 } });
   const one = await login({ service: "sundhed", keep: true });
   const two = await login({ service: "sundhed", keep: true });
+  assert.deepEqual([one.ok, one.reason, two.ok, two.reason], [true, null, true, null]);
   assert.equal((await held(one.held)).status, 404);
   assert.equal((await held(two.held)).status, 200);
   assert.match(log.join(), /"why":"another"/);
