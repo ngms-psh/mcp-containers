@@ -7,7 +7,7 @@ import { entra } from "./access.mjs";
 
 const MOST = 65_536; // characters in a call
 const LOGIN_MOST = 5_000_000; // characters in a login that is handed over
-const LOGIN = /^\/login\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/mcp|\/read\/[a-z_]{1,40})?$/;
+const LOGIN = /^\/login\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/mcp|\/read\/[a-z_]{1,40}(?:\?[\w=&-]{1,200})?)?$/;
 const METHODS = ["initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call"];
 const PASS_ON = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-session-id"];
 const PASS_BACK = ["content-type", "mcp-session-id"];
@@ -155,7 +155,7 @@ export function createFront({ may, mcp, logins, tunnel, check, log = console.log
     const status = await may(request, what).catch(() => 503);
     if (status !== 200) return response.writeHead(status).end();
     const began = Date.now();
-    const path = request.url.replace(LOGIN, (_, id, what = "") => `/login/{id}${what}`);
+    const path = request.url.replace(LOGIN, (_, id, what = "") => `/login/{id}${what.split("?")[0]}`);
     // MCP also pings and lists its tools. That tells nothing, unless it fails.
     response.on("close", () => {
       const status = response.writableFinished ? response.statusCode : 499; // the caller gave up

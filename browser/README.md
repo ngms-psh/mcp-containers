@@ -31,7 +31,7 @@ Keep it to one of each, because the pages are in its memory and a WireGuard serv
 | `POST /login` | `hand_over` | An open login from [`mitid`](../mitid). Gives its `id`, or `null` when the site does not accept it here |
 | `POST`, `GET`, `DELETE /login/{id}/mcp` | `browse` | Playwright MCP on the open login, with the same tools but `browser_close`. All sessions share its page |
 | `GET /login/{id}` | `browse` | `stopped` is the whole address when the site sent the browser to `stop`, or `null`. It can hold a secret, so keep it from a log and an LLM. The text of the tools can hold it too |
-| `GET /login/{id}/read/{what}` | `browse` | `medicine_card`, `prescriptions`, `test_results`, `vaccinations` or `referrals` from sundhed.dk, as the site gives it: `data`, or `error`. `reads.mjs` has the fixed addresses, and only the names of the fields are logged |
+| `GET /login/{id}/read/{what}` | `browse` | `medicine_card`, `medicine?id=`, `prescriptions`, `prescription?id=`, `test_results?from=&to=` (the last twelve months without dates), `vaccinations`, `vaccination?id=` or `referrals` from sundhed.dk, without CPR numbers and empty fields: `data`, or `error`, which is `logged_off` or `sent_away` when the person must log in again. `reads.mjs` has the fixed addresses, and only the names of the fields are logged |
 | `DELETE /login/{id}` | `browse` | Logs off and closes the browser |
 | `POST /check` | `check` | The tunnel's own [test of the file](../tunnel#does-the-file-work) |
 | `GET /health` | | `200` |
@@ -56,7 +56,7 @@ Any other tool or argument is refused, whoever asks. The list is in `front.mjs`.
 ### An open login
 
 - **A browser of its own,** which is never used for other pages and only reaches the addresses that came with the login. `gate.mjs` stops all others, also redirects.
-- **One at a time, and only in memory.** It is logged off and closed after 3 minutes without a call, after 20 minutes in all, when a new one comes, and when the app stops.
+- **One at a time, and only in memory.** It is logged off and closed after 3 minutes without a call, after 2 hours in all, when a new one comes, and when the app stops.
 - **The same as it was:** cookies, local storage, IndexedDB, session storage of the page's own site, and the address.
 - It runs in the same container as the browser for other pages, so a page that breaks out of that one could reach it.
 

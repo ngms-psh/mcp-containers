@@ -12,7 +12,7 @@ RUN npm ci --omit=dev --ignore-scripts
 FROM base
 COPY config.json /home/node/config.json
 COPY --from=packages /app/front/node_modules /app/front/node_modules
-COPY access.mjs browser.mjs front.mjs gate.mjs logins.mjs reads.mjs site.mjs /app/front/
+COPY access.mjs browser.mjs clean.mjs front.mjs gate.mjs logins.mjs reads.mjs site.mjs /app/front/
 EXPOSE 8080 8931
 # Without the header, code that gets out of a page can't ask Azure for the app's identity.
 ENTRYPOINT ["/usr/bin/env", "-u", "IDENTITY_HEADER", "/usr/bin/tini", "-s", "--", "node"]

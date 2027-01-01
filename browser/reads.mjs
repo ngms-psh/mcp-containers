@@ -1,39 +1,62 @@
-// What can be read with an open login, as the site's own pages fetch it. The addresses are fixed here, and nobody who
-// calls can add one. Each part of sundhed.dk has an API of its own, and its page sets up what that API needs, so the page
+// What can be read with an open login, as the site's own pages fetch it. The addresses are fixed here, and the one who
+// calls can only give an ID or dates. Each part of sundhed.dk has an API of its own, and its page sets up what that API needs, so the page
 // is opened first and the headers of its own first call are used again.
 // The page, the address and the way to the headers are from SundhedMCP (https://github.com/manas-katyal/sundhedmcp),
 // MIT License, Copyright (c) 2026 Manas Singh Katyal. We have not seen an answer from the real site yet.
+import { clean } from "./clean.mjs";
 import { until } from "./site.mjs";
 
-const sundhed = (page, app, path) => ({
+const JOURNAL = "min-sundhedsjournal/";
+/** `path` gets what the caller gave, and what the path before it answered when there are two. */
+const sundhed = (page, app, takes, ...paths) => ({
   host: "www.sundhed.dk",
-  page: `/borger/min-side/min-sundhedsjournal/${page}/`,
+  page: `/borger/min-side/${page}`,
   api: `/app/${app}/api/`,
-  path: (now) => `/app/${app}/api/v1/${typeof path === "string" ? path : path(now)}`,
+  takes,
+  paths: paths.map((path) => (...given) => `/app/${app}/api/v1/${path(...given)}`),
 });
+const medicine = (takes, path) => sundhed(`${JOURNAL}medicinkortet/`, "medicinkort2borger", takes, path);
+const vaccination = (takes, ...paths) => sundhed(`${JOURNAL}vaccinationer/`, "vaccination", takes, ...paths);
 
 const day = (time) => time.toLocaleDateString("sv", { timeZone: "Europe/Copenhagen" }); // as 2027-01-31
-/** The last twelve months. */
-const results = (now) => {
-  const from = new Date(now);
-  from.setUTCFullYear(from.getUTCFullYear() - 1);
-  return `svaroversigt?${new URLSearchParams({ fra: `${day(from)}T00:00:00`, til: `${day(now)}T23:59:59`, source: "RegionaleProevesvar", omraade: "Alle" })}`;
-};
+/** The last twelve months, when no dates are given. */
+function results({ from, to = day(new Date()) }) {
+  const start = new Date(`${to}T12:00:00Z`);
+  start.setUTCFullYear(start.getUTCFullYear() - 1);
+  return `svaroversigt?${new URLSearchParams({ fra: `${from ?? day(start)}T00:00:00`, til: `${to}T23:59:59`, source: "RegionaleProevesvar", omraade: "Alle" })}`;
+}
 
 export const READS = {
-  medicine_card: sundhed("medicinkortet", "medicinkort2borger", "ordinations/?orderBy=StartDate&sortBy=desc&status=active"),
-  prescriptions: sundhed("medicinkortet", "medicinkort2borger", "prescriptions/?connected=true&status=open"),
-  test_results: sundhed("laboratoriesvar", "proevesvarportal", results),
-  vaccinations: sundhed("vaccinationer", "vaccination", "effectuatedvaccinations/?onlyDeletedVaccines=false&orderBy=desc&sortBy=EffectuatedDateTime"),
-  referrals: sundhed("henvisninger", "DenNationaleHenvisningsformidling", "henvisninger"),
+  medicine_card: medicine([], () => "ordinations/?orderBy=StartDate&sortBy=desc&status=active"),
+  medicine: medicine(["id"], ({ id }) => `ordinations/${id}/details`),
+  prescriptions: medicine([], () => "prescriptions/?connected=true&status=open"),
+  prescription: medicine(["id"], ({ id }) => `prescriptions/${id}/`),
+  test_results: sundhed(`${JOURNAL}laboratoriesvar/`, "proevesvarportal", ["from", "to"], results),
+  vaccinations: vaccination([], () => "effectuatedvaccinations/?onlyDeletedVaccines=false&orderBy=desc&sortBy=EffectuatedDateTime"),
+  // One that was corrected has more than one version, and the last is the one that counts.
+  vaccination: vaccination(
+    ["id"],
+    ({ id }) => `effectuatedvaccinations/${id}/history`,
+    ({ id }, versions) => `effectuatedvaccinations/${id}/history/${Math.max(...versions.map(({ Id }) => Number(Id)))}`,
+  ),
+  referrals: sundhed(`${JOURNAL}henvisninger/`, "DenNationaleHenvisningsformidling", [], () => "henvisninger"),
 };
+/** Asked for now and then, so the site does not log off while the person talks about what was read. */
+export const STAY = sundhed("", "minsideportal", [], () => "GetLoginInfo");
+
+const TAKES = { id: /^[\w-]{1,64}$/, from: /^\d{4}-\d\d-\d\d$/, to: /^\d{4}-\d\d-\d\d$/ };
+/** What the caller gave, or null when something is wrong or missing. Dates can be left out. */
+export function given({ takes }, query) {
+  const all = Object.fromEntries(query);
+  const right = Object.entries(all).every(([name, value]) => takes.includes(name) && TAKES[name].test(value) && (name === "id" || !Number.isNaN(Date.parse(value))));
+  return right && (!takes.includes("id") || all.id) && !(all.from > (all.to ?? day(new Date()))) ? all : null;
+}
 
 // Those that the browser sets itself.
 const BROWSERS = /^(:.*|accept|accept-encoding|accept-language|user-agent|referer|origin|cookie|host|connection|content-length|content-type|priority|sec-.*)$/i;
 
-/** `{ data }` or `{ error }`, and `status` from the site when it gave one. `page` is one that nobody else uses. `at` is
- *  told each step, so the log can say where it failed. */
-export async function read(page, { host, page: path, api, path: wanted }, ms, at = () => {}) {
+/** Opens the page of a part of the site, and gives the headers that its own first call has. None when it makes no call. */
+async function headersOf(page, { host, page: path, api }, ms) {
   let headers = null;
   const look = (request) => {
     const { host: to, pathname } = new URL(request.url());
@@ -41,25 +64,56 @@ export async function read(page, { host, page: path, api, path: wanted }, ms, at
     headers = Object.fromEntries(Object.entries(request.headers()).filter(([name]) => !BROWSERS.test(name)));
   };
   page.on("request", look);
-  at("page");
-  await page.goto(`https://${host}${path}`, { waitUntil: "domcontentloaded", timeout: ms });
-  at("headers");
-  const seen = (await until(() => headers, ms / 2)) ? {} : { no_call_seen: true }; // it may not need any of its own
-  page.off("request", look);
-  if (new URL(page.url()).host !== host) return { error: "sent_away" }; // such as to log in again
-  at("fetch");
-  const { status, text } = await page.evaluate(
-    async ({ url, headers, ms }) => {
-      const answer = await fetch(url, { headers: { Accept: "application/json", ...headers }, signal: AbortSignal.timeout(ms) });
-      return { status: answer.status, text: await answer.text() };
-    },
-    { url: `https://${host}${wanted(new Date())}`, headers, ms },
-  );
-  if (status !== 200) return { error: "refused", status, ...seen };
   try {
-    return { data: JSON.parse(text), status, ...seen };
-  } catch {
-    return { error: "not_json", status, ...seen };
+    await page.goto(`https://${host}${path}`, { waitUntil: "domcontentloaded", timeout: ms });
+    await until(() => headers, ms / 2);
+  } finally {
+    page.off("request", look);
+  }
+  return headers;
+}
+
+/** `{ data }` or `{ error }`, and `status` from the site when it gave one. `page` is one that nobody else uses, and `known`
+ *  has the headers from before. `at` is told each step, so the log can say where it failed. */
+export async function read(page, recipe, asked, known, ms, at = () => {}) {
+  const { host, api, paths } = recipe;
+  for (let again = known.has(api); ; again = false) {
+    if (!again) {
+      at("page");
+      known.delete(api);
+      const headers = await headersOf(page, recipe, ms);
+      if (new URL(page.url()).host !== host) return { error: "sent_away" }; // such as to log in again
+      known.set(api, headers);
+    }
+    at("fetch");
+    const found = await get(page, recipe, asked, known.get(api) ?? {}, ms);
+    // What the page set up can be too old, so it is opened once more.
+    if (found.error && found.error !== "no_such" && again) continue;
+    return { ...found, ...(!known.get(api) && { no_call_seen: true }) };
+  }
+
+  async function get(page, recipe, asked, headers, ms) {
+    let data;
+    let status;
+    for (const [step, path] of paths.entries()) {
+      if (step && !data?.length) return { error: "no_such", status };
+      const answer = await page.evaluate(
+        async ({ url, headers, ms }) => {
+          const answer = await fetch(url, { headers: { Accept: "application/json", ...headers }, signal: AbortSignal.timeout(ms) });
+          return { status: answer.status, text: await answer.text() };
+        },
+        { url: `https://${host}${path(asked, data)}`, headers, ms },
+      );
+      status = answer.status;
+      if (status === 404) return { error: "no_such", status };
+      if (status !== 200) return { error: "refused", status };
+      try {
+        data = JSON.parse(answer.text || "null");
+      } catch {
+        return { error: "not_json", status };
+      }
+    }
+    return { data: clean(data) ?? [], status };
   }
 }
 
