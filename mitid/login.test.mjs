@@ -124,8 +124,9 @@ test("a login that passes another address gets nothing, also one of the same dom
   for (const host of ["other.sundhed.dk", "other.nemlog-in.dk", "www.mitid.dk"]) {
     site.pages["login.nemlog-in.dk/"] = () => ({ to: `https://${host}/` });
     site.pages[`${host}/`] = () => ({ to: `https://${MITID}/` });
-    const { reason, saw } = await login();
+    const { reason, saw, expected } = await login();
     assert.deepEqual([reason, saw.host], ["wrong_address", host]);
+    assert.deepEqual(expected.host, ["www.sundhed.dk", "login.sundhed.dk", "login.nemlog-in.dk", MITID]);
   }
   assert.deepEqual(site.typed, []);
 });
@@ -144,10 +145,24 @@ test("the log has no ID from the address, and nothing that was typed", async () 
   assert.deepEqual((await login()).saw, { host: MITID, path: "/session/.../.../side", headings: ["Noget nyt"], buttons: [] });
 });
 
-test("the log has nothing that the site said after MitID", async () => {
-  site.pages["www.sundhed.dk/borger/min-side/"] = () => "<h1>Hej Example Person</h1>";
-  const result = await login();
-  assert.deepEqual([result.reason, result.saw], ["changed", { host: "www.sundhed.dk", path: "/borger/min-side/" }]);
+test("after something was typed, the log has nothing that a page says, and no new part of an address", async () => {
+  const name = "<h1 class=mitid-core-new>Hej Example Person</h1><button>Example Person</button>";
+  site.pages["www.sundhed.dk/borger/min-side/"] = () => name;
+  let { reason, saw, expected } = await login();
+  assert.deepEqual([reason, saw, expected.host], ["changed", { host: "www.sundhed.dk", path: "/.../.../", parts: ["mitid-core-new"] }, "www.sundhed.dk"]);
+  site.pages[`${MITID}/code`] = () => ({ to: `https://${MITID}/login/Example-Person` });
+  site.pages[`${MITID}/login/Example-Person`] = () => name;
+  ({ reason, saw } = await login());
+  assert.deepEqual([reason, saw], ["changed", { host: MITID, path: "/login/...", parts: ["mitid-core-new"] }]);
+});
+
+test("the rest of the code is not typed when the page goes to another address", async () => {
+  site.digits = true;
+  const page = (at) => `${site.parts.code("")}<script>document.querySelectorAll("input")[1].oninput = () => (${at});</script>`;
+  site.pages[`${MITID}/user`] = () => page('location = "https://other.sundhed.dk/x"');
+  site.pages["other.sundhed.dk/x"] = () => site.parts.code("") + "<script>for (const one of document.querySelectorAll('input')) one.oninput = () => fetch('/got');</script>";
+  assert.equal((await login()).ok, false);
+  assert.ok(!site.asked.includes("other.sundhed.dk/got"));
 });
 
 test("the address is checked again before the code and the password", async () => {

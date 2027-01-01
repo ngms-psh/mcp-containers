@@ -59,7 +59,7 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
   const report = { step: "network", words: [], times: {} };
   const time = (name) => (report.times[name] = Math.round((Date.now() - began) / 100) / 10);
   let gate, browser;
-  let see = async () => null;
+  let see = async () => null; // what was expected and what was seen
   const close = () => browser?.close().catch(() => {});
   signal?.addEventListener("abort", close, { once: true });
   try {
@@ -77,13 +77,13 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
       await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context })
     ).newPage();
     page.setDefaultTimeout(5_000);
-    await steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage: (look) => (see = look) });
+    await steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage: (tell) => (see = tell) });
     delete report.host; // only said when it stops
     return { ok: true, ...report };
   } catch (error) {
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : "failed";
     const saw = reason === "cancelled" ? null : await see().catch(() => null);
-    return { ok: false, reason, ...report, ...(saw && { expected: { host: service.mitid, name: service.name }, saw }) };
+    return { ok: false, reason, ...report, ...saw };
   } finally {
     signal?.removeEventListener("abort", close);
     await close();
@@ -92,20 +92,21 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
 }
 
 /**
- * What was on the page when the login stopped, for the log. Never what follows the path in the address, and no part of
- * the path that can be an ID. What the page says is only headings and buttons, and only when it is `plain`: MitID's own
- * page, or one before anything was typed. Later ones can have the person's name.
+ * What was on the page when the login stopped, for the log. Headings and buttons are only from before anything was typed,
+ * because a later page can have the person's name. After that, MitID's own page only gives the names of its parts, which
+ * are the same for everyone. Of the address it is the host and the path, without what can be an ID, and after something
+ * was typed only the parts that were also there before, in `known`.
  */
-async function seen(page, { url, plain, secrets }) {
+async function seen(page, { url, typed, known, secrets }) {
   const { hostname, pathname } = new URL(url);
-  const path = pathname.split("/").map((part) => (/\d|%|.{25}/.test(part) ? "..." : part)).join("/"); // prettier-ignore
-  const said = async (role) => {
-    const all = await page.getByRole(role).allInnerTexts().catch(() => []); // prettier-ignore
-    const clean = all.map((one) => one.replace(/\s+/g, " ").trim().slice(0, 80));
-    const secret = (one) => /\d{3}/.test(one) || secrets.some((value) => one.toLowerCase().includes(value.toLowerCase()));
-    return clean.filter((one) => one && !secret(one)).slice(0, 6);
-  };
-  return { host: hostname, path, ...(plain && { headings: await said("heading"), buttons: await said("button") }) };
+  const secret = (one) => secrets.some((value) => one.toLowerCase().includes(value.toLowerCase()));
+  const hidden = (part) => /\d|%|.{25}/.test(part) || secret(part) || (typed && !known.has(part));
+  const path = pathname.split("/").map((part) => (part && hidden(part) ? "..." : part)).join("/"); // prettier-ignore
+  const clean = (all, most) => [...new Set(all)].filter((one) => one && !/\d{3}/.test(one) && !secret(one)).map((one) => one.slice(0, 80)).slice(0, most);
+  const said = async (role) => clean((await page.getByRole(role).allInnerTexts().catch(() => [])).map((one) => one.replace(/\s+/g, " ").trim()), 6); // prettier-ignore
+  if (!typed) return { host: hostname, path, headings: await said("heading"), buttons: await said("button") };
+  const classes = await page.locator('[class*="mitid-core-"]:visible').evaluateAll((all) => all.flatMap((one) => [...one.classList])).catch(() => []); // prettier-ignore
+  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-core-[a-z_-]{1,40}$/.test(name)), 20) };
 }
 
 async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
@@ -120,18 +121,29 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   };
   let going = ""; // where the page was last sent
   let typed = false;
-  let strayed = ""; // an address that the login may not pass
+  let strayed = ""; // the first address that the login may not pass
+  const way = service.way ? [...service.way, service.mitid] : service.allowed;
+  const known = new Set(); // the parts of the addresses before anything was typed
   let ended = null; // the address of the app, when the login ends at one
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
       going = request.url();
       if (service.app && going.split("?")[0] === service.app) ended = new URL(going);
       report.host = new URL(going).hostname; // never the rest of the address
-      if (!typed && service.way && ![...service.way, service.mitid].includes(report.host)) strayed ||= going;
+      if (typed) return;
+      if (service.way && !(going.startsWith("https:") && way.includes(report.host))) strayed ||= going;
+      for (const part of new URL(going).pathname.split("/")) known.add(part);
     }
   });
-  onPage(() => seen(page, { url: strayed || (refused() ? going : page.url()), plain: onMitid() || !typed, secrets: Object.values(credentials) }));
-  const refused = () => strayed || page.url().startsWith("chrome-error:") && !within(new URL(going).hostname, service.allowed);
+  const failed = () => page.url().startsWith("chrome-error:");
+  const refused = () => Boolean(strayed) || (failed() && !within(new URL(going).hostname, service.allowed));
+  onPage(async () => {
+    const wrongWay = refused() || report.step === "start";
+    const after = ["home", "hand_over", "off"].includes(report.step);
+    const host = wrongWay ? (typed ? service.allowed : way) : after ? (service.app ?? service.home ?? service.allowed) : service.mitid;
+    const url = strayed || (failed() ? going : page.url());
+    return { expected: { host, name: service.name }, saw: await seen(page, { url, typed, known, secrets: Object.values(credentials) }) };
+  });
   /** For what MitID itself does. */
   const wanted = async (look, ms) => {
     const found = await until(look, ms, signal);
@@ -174,12 +186,16 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
 
   /** The only place where anything is typed. */
   async function enter(fields, value, button) {
-    if (strayed || !onMitid()) throw new Stop("wrong_address");
-    report.name ??= /^log på hos (.{1,60})$/im.exec(await text())?.[1];
+    if (!typed) report.name = /^log på hos (.{1,60})$/im.exec(await text())?.[1];
     // The code can have a field for each digit.
-    typed = true;
     const parts = fields.length > 1 && fields.length === value.length ? [...value] : [value];
-    for (const [i, part] of parts.entries()) await fields[i].fill(part);
+    for (const [i, part] of parts.entries()) {
+      // The handle is for the page it was found on, so nothing is typed when the page is on its way to another address.
+      const field = await fields[i].elementHandle({ timeout: 2_000 }).catch(() => null);
+      if (strayed || !onMitid()) throw new Stop("wrong_address");
+      typed = true;
+      if (!(await field?.fill(part).then(() => true, () => false))) throw new Stop(onMitid() ? "changed" : "wrong_address"); // prettier-ignore
+    }
     // The page may go on by itself after the last digit.
     if (await fields[0].isVisible()) {
       await page.getByRole("button", { name: button }).click({ timeout: 2_000 }).catch(() => {}); // prettier-ignore
