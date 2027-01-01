@@ -17,8 +17,9 @@ export const READS = {
 // Those that the browser sets itself.
 const BROWSERS = /^(:.*|accept|accept-encoding|accept-language|user-agent|referer|origin|cookie|host|connection|content-length|content-type|priority|sec-.*)$/i;
 
-/** `{ data }` or `{ error }`, and `status` from the site when it gave one. `page` is one that nobody else uses. */
-export async function read(page, { host, page: path, api, path: wanted }, ms) {
+/** `{ data }` or `{ error }`, and `status` from the site when it gave one. `page` is one that nobody else uses. `at` is
+ *  told each step, so the log can say where it failed. */
+export async function read(page, { host, page: path, api, path: wanted }, ms, at = () => {}) {
   let headers = null;
   const look = (request) => {
     const { host: to, pathname } = new URL(request.url());
@@ -26,15 +27,19 @@ export async function read(page, { host, page: path, api, path: wanted }, ms) {
     headers = Object.fromEntries(Object.entries(request.headers()).filter(([name]) => !BROWSERS.test(name)));
   };
   page.on("request", look);
+  at("page");
   await page.goto(`https://${host}${path}`, { waitUntil: "domcontentloaded", timeout: ms });
-  if (!(await until(() => headers, ms))) return { error: "page_changed" };
+  at("headers");
+  if (!(await until(() => headers, ms))) return { error: "no_call_seen" };
   page.off("request", look);
+  if (new URL(page.url()).host !== host) return { error: "sent_away" }; // such as to log in again
+  at("fetch");
   const { status, text } = await page.evaluate(
-    async ({ wanted, headers, ms }) => {
-      const answer = await fetch(wanted, { headers: { Accept: "application/json", ...headers }, signal: AbortSignal.timeout(ms) });
+    async ({ url, headers, ms }) => {
+      const answer = await fetch(url, { headers: { Accept: "application/json", ...headers }, signal: AbortSignal.timeout(ms) });
       return { status: answer.status, text: await answer.text() };
     },
-    { wanted, headers, ms },
+    { url: `https://${host}${wanted}`, headers, ms },
   );
   if (status !== 200) return { error: "refused", status };
   try {
@@ -44,10 +49,25 @@ export async function read(page, { host, page: path, api, path: wanted }, ms) {
   }
 }
 
-/** The names of the fields, two levels down, and never what is in them. So a change at the site can be seen in the log. */
-export function fields(data, depth = 2) {
-  const first = Array.isArray(data) ? data[0] : data;
-  if (first === null || typeof first !== "object") return [];
-  const own = Object.entries(first).filter(([name]) => /^[A-Za-z]{1,40}$/.test(name));
-  return own.flatMap(([name, value]) => [name, ...(depth > 1 ? fields(value, depth - 1).map((more) => `${name}.${more}`) : [])]);
+// A name of a field is only shown when each word in it is one of these. Any other could be the name of a medicine.
+const WORDS = new Set(
+  `active activity administration amount api by can cause changed code comment count created current data date description
+  details dosage dose drug end ended external for form free from has id identifier indication instruction is items issued issuer
+  last latest list local long max medication medicine min modified name note number of open ordination ordinations organisation
+  organization package page paused period prescription prescriptions reason result results route short size source start started
+  status stop stopped strength structured substance substances substitution text time title to total treatment type unit unstructured
+  updated url valid value version warning
+  aarsag aktivt antal dato dosering form id kode laegemiddel navn slut start status stof styrke tekst type`.split(/\s+/),
+);
+
+const shown = (name) => {
+  const words = name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|./gs) ?? [""];
+  return words.every((word) => WORDS.has(word.toLowerCase())) ? name : "?";
+};
+
+/** The names of the fields, and never what is in them, so the log shows when the site changes. "?" is a name that we don't know. */
+export function fields(data, depth = 3) {
+  if (!depth || data === null || typeof data !== "object") return [];
+  if (Array.isArray(data)) return [...new Set(data.flatMap((item) => fields(item, depth)))];
+  return [...new Set(Object.entries(data).flatMap(([name, value]) => [shown(name), ...fields(value, depth - 1).map((more) => `${shown(name)}.${more}`)]))];
 }

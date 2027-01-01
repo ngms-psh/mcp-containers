@@ -124,10 +124,16 @@ test("the medicine card is read, and only the names of its fields are logged", a
   assert.deepEqual([told.read, told.items, told.fields], ["medicine_card", 1, ["Drug", "Dosage", "Dosage.Text"]]);
   for (const secret of ["Hemmelig", "tablet", "made-here", SID]) assert.ok(!log.join().includes(secret), secret);
 
+  site.card = '{"Ordinations": [{"Hemmelig-medicin": {"Text": "1 tablet"}}]}'; // a name can also be private
+  await get("read/medicine_card");
+  assert.deepEqual(JSON.parse(log.findLast((line) => line.includes("read"))).fields, ["Ordinations", "Ordinations.?", "Ordinations.?.Text"]);
+
   site.card = "<h1>Fejl</h1>";
   assert.equal((await get("read/medicine_card")).error, "not_json");
   for (const what of ["read/other", "read/medicine_card/x", "read/"]) assert.equal((await get(what)).status, 404, what);
   assert.equal((await get("read/medicine_card", "mitid")).status, 403);
+  site.pages["www.sundhed.dk/borger/min-side/min-sundhedsjournal/medicinkortet/"] = () => "<h1>Ny side</h1>";
+  assert.equal((await get("read/medicine_card")).error, "no_call_seen");
   assert.equal((await held(id, "DELETE")).logged_off, true);
   assert.equal((await get("read/medicine_card")).status, 404);
 });

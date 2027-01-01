@@ -140,11 +140,15 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
   /** In a page of its own, so the one that others click in stays where it is. */
   async function readWith(login, name) {
     const began = Date.now();
+    let step = "new_page";
     let found = { error: "failed" };
     login.busy++;
     const page = await login.pages.newPage().catch(() => null);
     try {
-      if (page) found = await read(page, READS[name], waitMs);
+      if (page) {
+        await restore(page, login.given.address, login.given.session); // a new tab has none of it
+        found = await read(page, READS[name], waitMs, (now) => (step = now));
+      }
     } catch {
       // Never why, because it can hold an address.
     } finally {
@@ -153,7 +157,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
       login.used = Date.now();
     }
     const { data, ...rest } = found;
-    log(JSON.stringify({ read: name, ...rest, items: Array.isArray(data) ? data.length : undefined, fields: fields(data), ms: Date.now() - began, correlation_id: login.correlation }));
+    log(JSON.stringify({ read: name, ...rest, ...(found.error && { step }), items: Array.isArray(data) ? data.length : undefined, fields: fields(data), ms: Date.now() - began, correlation_id: login.correlation }));
     return found;
   }
 
