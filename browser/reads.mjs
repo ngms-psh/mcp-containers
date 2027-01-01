@@ -44,7 +44,7 @@ export const READS = {
 /** Asked for now and then, so the site does not log off while the person talks about what was read. */
 export const STAY = sundhed("", "minsideportal", [], () => "GetLoginInfo");
 
-const TAKES = { id: /^[\w-]{1,64}$/, from: /^\d{4}-\d\d-\d\d$/, to: /^\d{4}-\d\d-\d\d$/ };
+const TAKES = { id: /^(?!\.+$)[\w.:-]{1,64}$/, from: /^\d{4}-\d\d-\d\d$/, to: /^\d{4}-\d\d-\d\d$/ };
 /** What the caller gave, or null when something is wrong or missing. Dates can be left out. */
 export function given({ takes }, query) {
   const all = Object.fromEntries(query);
@@ -105,7 +105,7 @@ export async function read(page, recipe, asked, known, ms, at = () => {}) {
         { url: `https://${host}${path(asked, data)}`, headers, ms },
       );
       status = answer.status;
-      if (status === 404) return { error: "no_such", status };
+      if (status === 404 && asked.id) return { error: "no_such", status };
       if (status !== 200) return { error: "refused", status };
       try {
         data = JSON.parse(answer.text || "null");

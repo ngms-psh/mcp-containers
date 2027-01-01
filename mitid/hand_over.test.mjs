@@ -157,13 +157,13 @@ test("one thing in the health record is read by its ID, and test results by thei
   const api = "www.sundhed.dk/app/";
   const asked = [];
   const answers = (path, answer) => (site.pages[api + path] = (_, { query }) => (asked.push(query.toString()), JSON.stringify(answer)));
-  answers("medicinkort2borger/api/v1/ordinations/17/details", { Cpr: "0101501234", Note: "Til 010150-1234 &amp; co", Empty: null, SubstitutionAllowed: false });
+  answers("medicinkort2borger/api/v1/ordinations/17/details", { Cpr: "0101501234", Patient: 101501234, OrdinationId: 1010501234, Amount: 100, Note: "Til 010150-1234 &amp; co", Empty: null, SubstitutionAllowed: false });
   answers("vaccination/api/v1/effectuatedvaccinations/v-1/history", [{ Id: 3 }, { Id: 12 }, { Id: 4 }]);
   answers("vaccination/api/v1/effectuatedvaccinations/v-1/history/12", { Name: "newest" });
   answers("vaccination/api/v1/effectuatedvaccinations/v-2/history", []);
   answers("proevesvarportal/api/v1/svaroversigt", []);
 
-  assert.deepEqual((await get("medicine?id=17")).data, { Note: "Til [CPR] & co", SubstitutionAllowed: false });
+  assert.deepEqual((await get("medicine?id=17")).data, { Patient: "[CPR]", OrdinationId: 1010501234, Amount: 100, Note: "Til [CPR] & co", SubstitutionAllowed: false });
   assert.deepEqual((await get("vaccination?id=v-1")).data, { Name: "newest" });
   assert.equal((await get("vaccination?id=v-2")).error, "no_such");
   assert.deepEqual((await get("test_results?from=2026-01-31&to=2026-02-28")).data, []);
@@ -181,17 +181,27 @@ test("the page of a part is only opened once, and again when the site refuses", 
   const { held: id } = await login({ service: "sundhed", keep: true });
   const get = (what) => json(`${front}/login/${id}/read/${what}`, "GET", undefined, { authorization: "Bearer server" });
   const opened = (page) => site.asked.filter((address) => address.endsWith(page)).length;
-  await Promise.all([get("medicine_card"), get("prescriptions")]);
-  assert.equal(opened("/medicinkortet/"), 1);
   // It asks for something by itself, so the site does not log off.
   site.pages["www.sundhed.dk/app/minsideportal/api/v1/GetLoginInfo"] = () => "{}";
   while (!site.asked.includes("www.sundhed.dk/app/minsideportal/api/v1/GetLoginInfo")) await new Promise((again) => setTimeout(again, 100));
+  await Promise.all([get("medicine_card"), get("prescriptions")]);
+  assert.equal(opened("/medicinkortet/"), 1);
 
   site.session = false;
   site.card = "<h1>Log ind</h1>";
   assert.equal((await get("medicine_card")).error, "logged_off");
   assert.equal(opened("/medicinkortet/"), 2);
   await held(id, "DELETE");
+});
+
+test("a site that hangs does not stop the next question", async () => {
+  const { login, front, json } = await start({ holds: { readMs: 3_000, waitMs: 4_000 } });
+  const { held: id } = await login({ service: "sundhed", keep: true });
+  const get = (what) => json(`${front}/login/${id}/read/${what}`, "GET", undefined, { authorization: "Bearer server" });
+  site.pages["www.sundhed.dk/borger/min-side/min-sundhedsjournal/henvisninger/"] = () => "<script>window.fetch = () => new Promise(() => {});</script>"; // no answer comes
+  const [slow, next] = await Promise.all([get("referrals"), get("medicine_card")]);
+  assert.equal(slow.error, "too_slow");
+  assert.equal(next.data.length, 1);
 });
 
 test("another site's login can't read the medicine card", async () => {

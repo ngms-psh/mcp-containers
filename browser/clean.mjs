@@ -5,6 +5,8 @@
 const CPR_KEYS = /^(cpr|cprnumber|cprnr|personidentifier|patientcpr|selectedcpr)$/i;
 /** DDMMYY-SSSS or DDMMYYSSSS, and not a part of a longer number. */
 const CPR = /(?<!\d)(\d{2})(\d{2})\d{2}[- ]?\d{4}(?!\d)/g;
+/** What one thing is asked for by. It can look like a CPR number, and then it could not be used. */
+const IDS = /^(ordinationid|prescriptionid|vaccinationidentifier)$/i;
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
 // A replacement number has 60 more in the day.
@@ -27,9 +29,11 @@ export function clean(value) {
     const items = value.map(clean).filter((item) => item !== undefined);
     return items.length ? items : undefined;
   }
+  // As a number it has lost a 0 in front.
+  if (Number.isInteger(value) && text(String(value).padStart(10, "0")) === "[CPR]") return "[CPR]";
   if (typeof value !== "object") return value;
   const left = Object.entries(value).flatMap(([name, held]) => {
-    const kept = CPR_KEYS.test(name) ? undefined : clean(held);
+    const kept = CPR_KEYS.test(name) ? undefined : IDS.test(name) ? (held ?? undefined) : clean(held);
     return kept === undefined ? [] : [[name, kept]];
   });
   return left.length ? Object.fromEntries(left) : undefined;

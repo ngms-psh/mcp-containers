@@ -12,6 +12,8 @@ import { loggedIn, logOff, until } from "./site.mjs";
 const IDLE_MS = 180_000; // nobody uses it. Shorter than the app stays on without calls
 const MOST_MS = 7_200_000; // however much it is used. The server logs off long before, and this is for when it has a bug
 const STAY_MS = 240_000; // so often the site is asked for something, or it logs off by itself
+const READ_MS = 60_000; // one read in all. The front gives up after 90
+const STAY_MAX_MS = 15_000; // a person can wait behind it
 const WAIT_MS = 20_000; // for the site to show that the person is logged in
 const MOST = 5_000_000; // characters in a login
 
@@ -44,7 +46,7 @@ async function restore(page, address, session) {
 /** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
 const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
 
-export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, stayMs = STAY_MS, waitMs = WAIT_MS, launch = {}, context = {} }) {
+export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, stayMs = STAY_MS, readMs = READ_MS, waitMs = WAIT_MS, launch = {}, context = {} }) {
   const core = createRequire(import.meta.url);
   const { tools } = core("playwright-core/lib/coreBundle");
   const { StreamableHTTPServerTransport } = core("playwright-core/lib/utilsBundle");
@@ -113,7 +115,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     const time = Date.now();
     if (time - login.began > mostMs) next(() => close(login, "too_long"));
     else if (!login.busy && time - login.used > idleMs) next(() => close(login, "idle"));
-    else if (login.reader && !login.busy && time - login.touched > stayMs) readWith(login, "stay", STAY, {});
+    else if (!login.busy && time - login.touched > stayMs && within(STAY.host, login.given.allowed)) readWith(login, "stay", STAY, {}, STAY_MAX_MS);
   }, Math.min(1_000, idleMs));
 
   /** Playwright MCP, on the login's own browser. */
@@ -140,26 +142,32 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
   }
 
   /** In a page of its own, so the one that others click in stays where it is. One is read at a time. */
-  const readWith = (login, name, recipe, asked) => (login.reading = login.reading.then(() => readNow(login, name, recipe, asked)));
+  const readWith = (login, name, recipe, asked, most = readMs) => (login.reading = login.reading.then(() => readNow(login, name, recipe, asked, most)));
 
-  async function readNow(login, name, recipe, asked) {
+  async function readNow(login, name, recipe, asked, most) {
     const began = Date.now();
     let step = "new_page";
     let found = { error: "failed" };
+    let late;
+    const reader = (login.reader ??= { page: null, known: new Map() });
+    const work = async () => {
+      if (!reader.page) {
+        reader.page = await login.pages.newPage();
+        await restore(reader.page, login.given.address, login.given.session); // a new tab has none of it
+      }
+      const answer = await read(reader.page, recipe, asked, reader.known, waitMs, (now) => (step = now));
+      const off = answer.error && login.given.check && (await loggedIn(reader.page, login.given.check)) === false;
+      return off ? { ...answer, error: "logged_off" } : answer;
+    };
     login.busy++;
     try {
-      if (!login.reader) {
-        const page = await login.pages.newPage();
-        await restore(page, login.given.address, login.given.session); // a new tab has none of it
-        login.reader = { page, known: new Map() };
-      }
-      found = await read(login.reader.page, recipe, asked, login.reader.known, waitMs, (now) => (step = now));
-      if (found.error && login.given.check && (await loggedIn(login.reader.page, login.given.check)) === false) found = { ...found, error: "logged_off" };
+      found = await Promise.race([work(), new Promise((_, stop) => (late = setTimeout(() => stop((found = { error: "too_slow" })), most)))]);
     } catch {
-      // Never why, because it can hold an address.
-      login.reader?.page.close().catch(() => {});
+      // Never why, because it can hold an address. What still goes on ends with the page.
       login.reader = null;
+      reader.page?.close().catch(() => {});
     } finally {
+      clearTimeout(late);
       login.busy--;
       login.touched = Date.now();
     }

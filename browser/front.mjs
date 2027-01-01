@@ -7,7 +7,7 @@ import { entra } from "./access.mjs";
 
 const MOST = 65_536; // characters in a call
 const LOGIN_MOST = 5_000_000; // characters in a login that is handed over
-const LOGIN = /^\/login\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/mcp|\/read\/[a-z_]{1,40}(?:\?[\w=&-]{1,200})?)?$/;
+const LOGIN = /^\/login\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/mcp|\/read\/[a-z_]{1,40}(?:\?[\w.%=&-]{1,200})?)?$/;
 const METHODS = ["initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call"];
 const PASS_ON = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-session-id"];
 const PASS_BACK = ["content-type", "mcp-session-id"];
