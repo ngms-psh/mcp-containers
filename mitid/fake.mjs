@@ -85,6 +85,22 @@ export async function fakeSite() {
     "www.sundhed.dk/borger/min-side/min-sundhedsjournal/medicinkortet/": () => `<script>fetch("/app/medicinkort2borger/api/v1/ordinations/overview/", { headers: { "x-page": "made-here" } })</script>`,
     "www.sundhed.dk/app/medicinkort2borger/api/v1/ordinations/overview/": () => "{}",
     "www.sundhed.dk/app/medicinkort2borger/api/v1/ordinations/": (_, { cookie, headers }) => (cookie && headers["x-page"] === "made-here" ? site.card : "<h1>Log ind</h1>"),
+    ...Object.fromEntries(
+      [
+        ["medicinkortet", "medicinkort2borger", "prescriptions/", "connected"],
+        ["laboratoriesvar", "proevesvarportal", "svaroversigt", "fra"],
+        ["vaccinationer", "vaccination", "effectuatedvaccinations/", "orderBy"],
+        ["henvisninger", "DenNationaleHenvisningsformidling", "henvisninger", ""],
+      ].flatMap(([page, app, path, needs]) => [
+        // The page writes the address its own way, and it is not always with the same capitals.
+        ...(page === "medicinkortet" ? [] : [[`www.sundhed.dk/borger/min-side/min-sundhedsjournal/${page}/`, () => `<script>fetch("/app/${app.toLowerCase()}/api/v1/first", { headers: { "x-page": "${app}" } })</script>`]]),
+        [
+          `www.sundhed.dk/app/${app}/api/v1/${path}`,
+          ({ searchParams }, { cookie, headers }) =>
+            cookie && headers["x-page"] === (page === "medicinkortet" ? "made-here" : app) && (!needs || searchParams.get(needs)) ? JSON.stringify([{ Id: `Hemmelig-${path}` }]) : "<h1>Log ind</h1>",
+        ],
+      ]),
+    ),
     "www.sundhed.dk/login/unsecure/logout.ashx": () => ({ to: "https://login.sundhed.dk/Auth/Logout" }),
     "login.sundhed.dk/Auth/Logout": () => {
       if (site.logsOff) site.session = false;

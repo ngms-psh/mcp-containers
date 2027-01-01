@@ -133,9 +133,21 @@ test("the medicine card is read, and only the names of its fields are logged", a
   for (const what of ["read/other", "read/medicine_card/x", "read/"]) assert.equal((await get(what)).status, 404, what);
   assert.equal((await get("read/medicine_card", "mitid")).status, 403);
   site.pages["www.sundhed.dk/borger/min-side/min-sundhedsjournal/medicinkortet/"] = () => "<h1>Ny side</h1>";
-  assert.equal((await get("read/medicine_card")).error, "no_call_seen");
+  const { error, no_call_seen } = await get("read/medicine_card");
+  assert.deepEqual([error, no_call_seen], ["not_json", true]);
   assert.equal((await held(id, "DELETE")).logged_off, true);
   assert.equal((await get("read/medicine_card")).status, 404);
+});
+
+test("everything in the health record is read with one login", async () => {
+  const { login, front, json } = await start();
+  const { held: id } = await login({ service: "sundhed", keep: true });
+  const all = { prescriptions: "prescriptions/", test_results: "svaroversigt", vaccinations: "effectuatedvaccinations/", referrals: "henvisninger" };
+  for (const [what, path] of Object.entries(all)) {
+    const found = await json(`${front}/login/${id}/read/${what}`, "GET", undefined, { authorization: "Bearer server" });
+    assert.deepEqual(found, { status: 200, data: [{ Id: `Hemmelig-${path}` }] }, what);
+  }
+  assert.ok(!log.join().includes("Hemmelig"));
 });
 
 test("another site's login can't read the medicine card", async () => {
