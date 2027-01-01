@@ -40,6 +40,8 @@ const WRONG = /forkert|ugyldig|ikke korrekt|ikke gyldig|findes ikke|prøv igen/i
 const TEXT = 'input:not([type]), input[type="text"], input[type="tel"], input[type="number"]';
 const PASSWORD = 'input[type="password"]';
 
+const NEXT = /\/authentication-sessions\/([^/]+)\/next$/; // where MitID's page asks what the person must do next
+
 class Stop extends Error {
   constructor(reason) {
     super(reason);
@@ -94,6 +96,22 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
 }
 
 /**
+ * Where MitID's own program for a step is, such as the one for the code, and its checksum. They are for the log, so that
+ * the program can be read. Null for any other answer, and when something is not as it should be.
+ */
+async function program(response, secrets) {
+  const from = new URL(response.url());
+  const session = NEXT.exec(from.pathname)?.[1];
+  if (!session || !isHttps(from.href) || !within(from.hostname, ["mitid.dk"])) return null;
+  const { authenticatorType: type, eafeUrl, eafeHash: hash } = (await response.json()).nextAuthenticator;
+  const { protocol, hostname, origin, pathname } = new URL(eafeUrl);
+  const ours = protocol === "https:" && within(hostname, ["mitid.dk"]) && pathname.length <= 200;
+  const secret = [...secrets, session].some((value) => decodeURIComponent(pathname).toLowerCase().includes(value.toLowerCase()));
+  if (!ours || secret || !/^[A-Z_]{1,30}$/.test(type) || !/^[A-Za-z0-9+/_-]{43}=?$/.test(hash)) return null;
+  return { [type]: { url: origin + pathname, hash } };
+}
+
+/**
  * What was on the page when the login stopped, for the log. Headings and buttons are only from before anything was typed,
  * because a later page can have the person's name. After that, a page only gives the names of its parts and the
  * types of its fields, which are the same for everyone. Of the address it is the host and the path, without what can be an ID, and after something
@@ -138,6 +156,10 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
       if (service.way && !(going.startsWith("https:") && way.includes(report.host))) strayed ||= going;
       for (const part of new URL(going).pathname.split("/")) known.add(part);
     }
+  });
+  page.on("response", async (response) => {
+    const found = await program(response, Object.values(credentials)).catch(() => null);
+    if (found) report.programs = { ...report.programs, ...found };
   });
   const failed = () => page.url().startsWith("chrome-error:");
   const refused = () => Boolean(strayed) || (failed() && !within(new URL(going).hostname, service.allowed));

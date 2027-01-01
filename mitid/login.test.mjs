@@ -178,6 +178,50 @@ test("after something was typed, the log has nothing that a page says, and no ne
   assert.deepEqual([reason, saw], ["changed", { host: MITID, path: "/login/...", parts: ["mitid-core-new"], fields: [] }]);
 });
 
+/** MitID's answer about what comes next, which its page asks for. The order and the names are those of the real one. */
+function asksNext(page, ...answers) {
+  const path = "/mitid-core-client-backend/v2/authentication-sessions/hemmelig-session-id/next";
+  const was = site.parts[page];
+  const ask = answers.map((_, i) => `fetch("${path}?${page}=${i}", { method: "POST" });`).join("");
+  site.pages[`${MITID}/${{ code: "user", password: "code" }[page]}`] = () => `${was("")}<script>${ask}</script>`;
+  const before = site.pages[MITID + path];
+  site.pages[MITID + path] = (sent, about) =>
+    about.query.has(page)
+      ? JSON.stringify({ errors: [], nextSessionId: "hemmelig-naeste", nextAuthenticator: { authenticatorSessionFlowKey: "hemmelig-flow", authenticatorSessionId: "hemmelig-trin", ...answers[about.query.get(page)] } })
+      : before(sent, about);
+}
+const HASH = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+test("the log has where MitID's programs for the code and the password are, and nothing else from that answer", async () => {
+  asksNext("code", { authenticatorType: "TOKEN", eafeUrl: "https://www.mitid.dk/code/v1/code.js?session=hemmelig", eafeHash: HASH });
+  asksNext("password", { authenticatorType: "PASSWORD", eafeUrl: "https://www.mitid.dk/password/v1/password.js", eafeHash: HASH });
+  const result = await login();
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.programs, {
+    TOKEN: { url: "https://www.mitid.dk/code/v1/code.js", hash: HASH },
+    PASSWORD: { url: "https://www.mitid.dk/password/v1/password.js", hash: HASH },
+  });
+  assert.ok(!JSON.stringify(result).includes("hemmelig"));
+});
+
+test("an address or a hash that is not as MitID's is left out of the log, and the login goes on", async () => {
+  const right = { authenticatorType: "TOKEN", eafeUrl: "https://www.mitid.dk/code.js", eafeHash: HASH };
+  const wrong = [
+    { eafeUrl: "https://www.mitid.dk.example/code.js" },
+    { eafeUrl: "http://www.mitid.dk/code.js" },
+    { eafeUrl: `https://www.mitid.dk/${USER}/code.js` },
+    { eafeUrl: "https://www.mitid.dk/hemmelig-session-id/code.js" },
+    { eafeUrl: undefined },
+    { eafeHash: "Example Person" },
+    { eafeHash: undefined },
+    { authenticatorType: "Example Person" },
+  ];
+  asksNext("code", ...wrong.map((one) => ({ ...right, ...one })));
+  const result = await login();
+  assert.deepEqual([result.ok, result.programs], [true, undefined]);
+  assert.equal(site.asked.filter((address) => address.endsWith("/next")).length, wrong.length);
+});
+
 test("the rest of the code is not typed when the page goes to another address", async () => {
   site.digits = true;
   const page = (at) => `${site.parts.codeForm("")}<script>document.querySelectorAll("input")[1].oninput = () => (${at});</script>`;
