@@ -17,14 +17,14 @@ const host = (value) => typeof value === "string" && /^[a-z0-9-]+(\.[a-z0-9-]+)+
 const text = (value) => typeof value === "string" && value !== "";
 
 /** `check`, `logOff` and `stop` can be left out. */
-function valid({ allowed, address, state, session, check, logOff: names, stop }) {
+function valid({ allowed, address, state, session, check, logOff: path, stop }) {
   if (!Array.isArray(allowed) || !allowed.length || !allowed.every(host)) return false;
   const https = (value) => typeof value === "string" && URL.canParse(value) && new URL(value).protocol === "https:";
   const inside = (value) => https(value) && within(new URL(value).hostname, allowed);
   return inside(address) && Array.isArray(state?.cookies) && Array.isArray(state.origins) &&
     session !== null && typeof session === "object" &&
     (check === undefined || (typeof check?.path === "string" && check.path.startsWith("/") && text(check.field))) &&
-    (names === undefined || (Array.isArray(names) && names.length > 0 && names.every(text))) &&
+    (path === undefined || (typeof path === "string" && /^(\/[\w.-]+)+$/.test(path))) &&
     (stop === undefined || (https(stop) && !inside(stop))); // prettier-ignore
 }
 
