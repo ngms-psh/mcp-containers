@@ -7,7 +7,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { chromium } from "playwright-core";
 
-import { CODE, fakeSite, PASSWORD, USER } from "./fake.mjs";
+import { APP, CODE, fakeSite, PASSWORD, USER } from "./fake.mjs";
 import { logIn, REASONS } from "./login.mjs";
 import { SERVICES } from "./services.mjs";
 
@@ -270,4 +270,60 @@ test("no pictures, no recordings and no error texts", () => {
   const code = readFileSync(new URL("login.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(code, /screenshot|tracing|recordVideo|recordHar|console\.|\.message|\.stack/);
   assert.equal(code.match(/\.fill\((?!"")/g).length, 1); // after the address and the name are checked
+});
+
+/** e-Boks, where the login ends at an address of its app. */
+async function post(pages = {}, finish) {
+  site.service = "e-Boks";
+  site.after = "https://gateway.digitalpost.dk/auth/callback";
+  Object.assign(site.pages, pages);
+  const given = [];
+  const start = "https://gateway.digitalpost.dk/auth/oauth/authorize?state=s1";
+  const { asked, ...result } = await login([CODE], {
+    service: { ...SERVICES.eboks, start },
+    finish: finish ?? (async (answer) => given.push(answer) > 0),
+  });
+  assert.ok(!JSON.stringify(result).includes("hemmelig"));
+  return { result, given };
+}
+const script = (code) => () => `<script>${code}</script>`;
+
+for (const [how, pages] of [
+  ["a redirect", {}],
+  ["a script", { "gateway.digitalpost.dk/auth/callback": script(`location.href = "${APP}"`) }],
+  ["a form", { "gateway.digitalpost.dk/auth/callback": () => `<form id=f method=post action="/auth/last"></form><script>f.submit()</script>`, "gateway.digitalpost.dk/auth/last": () => ({ to: APP }) }],
+])
+  test(`a login that ends in an app by ${how} gives only the one-time code`, async () => {
+    const { result, given } = await post(pages);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(given, [{ state: "s1", code: "hemmelig-engangskode" }]);
+  });
+
+test("a login that the app did not get is not one that worked", async () => {
+  const { result } = await post({}, async () => false);
+  assert.deepEqual([result.ok, result.reason, result.step], [false, "not_handed_over", "hand_over"]);
+});
+
+test("a login that was refused at the end gives no code", async () => {
+  const { result, given } = await post({ "gateway.digitalpost.dk/auth/callback": () => ({ to: "eboksdk://ngdpoidc/callback?error=access_denied&state=s1" }) });
+  assert.deepEqual([result.ok, result.reason], [false, "not_handed_over"]);
+  assert.equal(given.length, 0);
+});
+
+test("another app's address is not where the login ends", async () => {
+  const { result, given } = await post({ "gateway.digitalpost.dk/auth/callback": () => ({ to: "other://ngdpoidc/callback?code=hemmelig&state=s1" }) });
+  assert.equal(result.ok, false);
+  assert.equal(given.length, 0);
+});
+
+test("a page after MitID that we do not know stops the login, also on the right site", async () => {
+  const { result, given } = await post({ "gateway.digitalpost.dk/auth/callback": () => "<h1>Vælg bruger</h1>" });
+  assert.deepEqual([result.ok, result.reason, result.host], [false, "changed", "gateway.digitalpost.dk"]);
+  assert.equal(given.length, 0);
+});
+
+test("the one-time code is not taken before the person has logged in", async () => {
+  const { result, given } = await post({ "gateway.digitalpost.dk/auth/oauth/authorize": () => ({ to: APP }) });
+  assert.equal(result.ok, false);
+  assert.equal(given.length, 0);
 });

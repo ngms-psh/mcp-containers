@@ -12,6 +12,7 @@ export const USER = "opdigtet-bruger";
 export const PASSWORD = "Opdigtet+kode%ord 9";
 export const CODE = "481516";
 export const SID = "hemmelig-session";
+export const APP = "eboksdk://ngdpoidc/callback?code=hemmelig-engangskode&state=s1";
 export const STOP = "https://app.example/bank";
 const MITID = "https://nemlog-in.mitid.dk";
 
@@ -46,7 +47,7 @@ export async function fakeSite() {
     "nemlog-in.mitid.dk/password": (sent) => {
       if (sent.password !== PASSWORD) return password("Adgangskoden er forkert.");
       site.session = true;
-      return { to: "https://www.sundhed.dk/borger/min-side/" };
+      return { to: site.after ?? "https://www.sundhed.dk/borger/min-side/" };
     },
     // The person is only logged in with the cookie. The page also shows what the browser remembers.
     "www.sundhed.dk/borger/min-side/": (_, { cookie }) => ({
@@ -68,6 +69,9 @@ export async function fakeSite() {
       return "<h1>Du er logget af</h1>";
     },
     "www.sundhed.dk/api/login/isloggedin": (_, { cookie, moved }) => JSON.stringify({ IsLoggedIn: site.session && cookie && (site.moves || !moved) }),
+    // A login that ends at an address of an app, which a browser cannot open.
+    "gateway.digitalpost.dk/auth/oauth/authorize": () => ({ to: "https://login.nemlog-in.dk/" }),
+    "gateway.digitalpost.dk/auth/callback": () => ({ to: APP }),
     // Another site with another MitID name, no button first, and no way to see whether one is logged in.
     "consent.bank.example/start": () => ({ to: "https://bank.mitid.example/" }),
     "bank.mitid.example/": () => user(""),

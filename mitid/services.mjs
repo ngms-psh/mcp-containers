@@ -3,6 +3,8 @@
 // the person is logged in, without which it is enough to be back on `home`. `logOff`, what the button says.
 // `home`, without which any allowed address that is not MitID's will do. `start`, when `starts` is there.
 // `mitid` with a dot first is any host under it.
+// `app`, where the login ends, when that is an address of an app, which a browser can't open. The one-time code in it
+// is given to our own app that began the login, and nothing else is.
 // `starts` has the hosts where a caller may choose the first address, for a site that gives a new one each time.
 export const SERVICES = {
   sundhed: {
@@ -16,6 +18,16 @@ export const SERVICES = {
     home: "www.sundhed.dk",
     check: { path: "/api/login/isloggedin", field: "IsLoggedIn" },
     logOff: ["Log af", "Log ud"],
+  },
+  // Digital Post and e-Boks have the same login, which is the one of the e-Boks app. ../digital-post makes the address.
+  // The pages have not been seen yet, and when MitID calls it something else, the login stops.
+  eboks: {
+    starts: ["gateway.digitalpost.dk"],
+    allowed: ["digitalpost.dk", "nemlog-in.dk", "mitid.dk"],
+    mitid: "nemlog-in.mitid.dk",
+    named: /log på hos (e-boks|digital post)(?!\w|[.-]\w)/i,
+    before: ["#mitIDConfirmation"],
+    app: "eboksdk://ngdpoidc/callback",
   },
   // The consent for Enable Banking. Only their first page has been seen. The rest is a guess, and
   // when it is wrong the login stops, and the log has the host where it did.
