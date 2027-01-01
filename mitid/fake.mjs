@@ -27,6 +27,8 @@ export async function fakeSite() {
     code: CODE, // the one that is right
     wrong: "Koden er forkert. Prøv igen.",
     digits: false, // a field for each digit
+    framed: true, // the code and the password are in a frame that comes a little later, as at the real MitID
+    quiet: false, // only the frame says what it is for
     buttonMs: 0, // before the button before MitID does something
     pages: {}, // instead of the usual ones
     session: false,
@@ -37,10 +39,17 @@ export async function fakeSite() {
   const form = (action, label, input, button, error = "") =>
     `${top()}<p>${error}</p><form method=post action="${action}"><label>${label} ${input}</label><button>${button}</button></form>`;
   const user = (error) => form("/user", "BRUGER-ID", `${HIDDEN}<input name=user>${HIDDEN}`, "FORTSÆT", error) + "Glemt bruger-ID?";
-  const code = (error) =>
+  const inFrame = (says, html) =>
+    site.framed
+      ? `${top()}<h2 class=mitid-core-authenticator__header>${site.quiet ? "" : says}</h2><a href=/skift>Skift MitID identifikationsmiddel</a><iframe></iframe><script>
+        setTimeout(() => (document.querySelector("iframe").contentDocument.body.innerHTML = ${JSON.stringify(html.replace("<form", "<form target=_top"))}), 400);</script>`
+      : html;
+  const code = (error) => inFrame("Engangskode", codeForm(error));
+  const codeForm = (error) =>
     form("/code", "ENGANGSKODE", site.digits ? '<input name=code type=tel maxlength=1 style="width:1em">'.repeat(6) : "<input name=code type=tel>", "FORTSÆT", error) +
     "Tryk på din kodeviser";
-  const password = (error) => form("/password", "ADGANGSKODE", "<input name=password type=password>", "GODKEND", error);
+  const password = (error) => inFrame("Adgangskode", passwordForm(error));
+  const passwordForm = (error) => form("/password", "ADGANGSKODE", "<input name=password type=password>", "GODKEND", error);
   const page = {
     "www.sundhed.dk/login/unsecure/logon.ashx": () => ({ to: "https://login.nemlog-in.dk/" }),
     "login.nemlog-in.dk/": () => ({ to: `${MITID}/login/mitid` }),
@@ -119,7 +128,7 @@ export async function fakeSite() {
   });
   for (const server of [web, tunnel]) await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
   return Object.assign(site, {
-    parts: { user, code, password, top },
+    parts: { user, code, password, top, codeForm, passwordForm },
     tunnel: `http://127.0.0.1:${tunnel.address().port}`,
     close() {
       for (const server of [web, tunnel]) server.close(), server.closeAllConnections();

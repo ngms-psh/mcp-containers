@@ -9,6 +9,8 @@ import { loggedIn, logOff, until } from "./site.mjs";
 
 export const CODE_TRIES = 2; // three wrong codes in a row lock the code display for a while
 
+const isHttps = (url) => url.startsWith("https:");
+
 /** Why a login stopped. */
 export const REASONS = {
   no_network: "the tunnel is down",
@@ -93,8 +95,8 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
 
 /**
  * What was on the page when the login stopped, for the log. Headings and buttons are only from before anything was typed,
- * because a later page can have the person's name. After that, MitID's own page only gives the names of its parts, which
- * are the same for everyone. Of the address it is the host and the path, without what can be an ID, and after something
+ * because a later page can have the person's name. After that, a page only gives the names of its parts and the
+ * types of its fields, which are the same for everyone. Of the address it is the host and the path, without what can be an ID, and after something
  * was typed only the parts that were also there before, in `known`.
  */
 async function seen(page, { url, typed, known, secrets }) {
@@ -105,8 +107,10 @@ async function seen(page, { url, typed, known, secrets }) {
   const clean = (all, most) => [...new Set(all)].filter((one) => one && !/\d{3}/.test(one) && !secret(one)).map((one) => one.slice(0, 80)).slice(0, most);
   const said = async (role) => clean((await page.getByRole(role).allInnerTexts().catch(() => [])).map((one) => one.replace(/\s+/g, " ").trim()), 6); // prettier-ignore
   if (!typed) return { host: hostname, path, headings: await said("heading"), buttons: await said("button") };
-  const classes = await page.locator('[class*="mitid-core-"]:visible').evaluateAll((all) => all.flatMap((one) => [...one.classList])).catch(() => []); // prettier-ignore
-  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-core-[a-z_-]{1,40}$/.test(name)), 20) };
+  const each = async (selector, tell) => (await Promise.all(page.frames().map((frame) => frame.locator(selector).evaluateAll(tell).catch(() => [])))).flat(); // prettier-ignore
+  const classes = await each('[class*="mitid-"]:visible', (all) => all.flatMap((one) => [...one.classList]));
+  const fields = await each("input:visible", (all) => all.map((one) => `${one.type}${self === top ? "" : " in a frame"}`));
+  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), fields: fields.slice(0, 12) };
 }
 
 async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
@@ -150,7 +154,16 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     if (signal?.aborted) throw new Stop("cancelled");
     return found;
   };
-  const text = () => page.locator("body").innerText({ timeout: 1_000 }).catch(() => ""); // prettier-ignore
+  /** MitID shows the code in a frame inside its page, with no address of its own, so it has the one of the page. */
+  const ownFrame = (frame) => {
+    if (!onMitid()) return false;
+    if (frame === page.mainFrame()) return true;
+    const url = frame.url();
+    const own = ["", "about:blank", "about:srcdoc"].includes(url) || (isHttps(url) && within(new URL(url).hostname, ["mitid.dk"]));
+    return own && Boolean(frame.parentFrame()) && ownFrame(frame.parentFrame());
+  };
+  const frames = () => page.frames().filter(ownFrame);
+  const text = async () => (await Promise.all(frames().map((frame) => frame.locator("body").innerText({ timeout: 1_000 }).catch(() => "")))).join("\n"); // prettier-ignore
 
   /** Waits for the first of `looks` to find something. They only see MitID's own page. */
   async function wait(looks, elsewhere = () => null) {
@@ -174,11 +187,14 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   /** The visible fields of a step, which MitID names on the page. */
   const step = (name, selector) => async (said) => {
     if (!name.test(said)) return null;
-    const seen = [];
-    for (const field of await page.locator(selector).all()) {
-      if (await field.isVisible().catch(() => false)) seen.push(field);
+    for (const frame of frames()) {
+      const seen = [];
+      for (const field of await frame.locator(selector).all().catch(() => [])) {
+        if (await field.isVisible().catch(() => false)) seen.push(field);
+      }
+      if (seen.length) return seen;
     }
-    return seen.length ? seen : null;
+    return null;
   };
   const userField = step(/bruger-id/i, TEXT);
   const codeField = step(/engangskode/i, TEXT);
@@ -189,22 +205,35 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     if (!typed) report.name = /^log på hos (.{1,60})$/im.exec(await text())?.[1];
     // The code can have a field for each digit.
     const parts = fields.length > 1 && fields.length === value.length ? [...value] : [value];
+    let inside = page.mainFrame();
     for (const [i, part] of parts.entries()) {
       // The handle is for the page it was found on, so nothing is typed when the page is on its way to another address.
       const field = await fields[i].elementHandle({ timeout: 2_000 }).catch(() => null);
-      if (strayed || !onMitid()) throw new Stop("wrong_address");
+      inside = (await field?.ownerFrame().catch(() => null)) ?? inside;
+      if (strayed || !ownFrame(inside)) throw new Stop("wrong_address");
       typed = true;
       if (!(await field?.fill(part).then(() => true, () => false))) throw new Stop(onMitid() ? "changed" : "wrong_address"); // prettier-ignore
     }
     // The page may go on by itself after the last digit.
-    if (await fields[0].isVisible()) {
-      await page.getByRole("button", { name: button }).click({ timeout: 2_000 }).catch(() => {}); // prettier-ignore
+    if (await fields[0].isVisible().catch(() => false)) {
+      // The button can be in the same frame as the field, or outside it.
+      for (const place of new Set([inside, page.mainFrame()])) {
+        const found = place.getByRole("button", { name: button });
+        // The page can have gone on by itself, and the next one also has a button.
+        if (!(await fields[0].isVisible().catch(() => false))) break;
+        if (ownFrame(place) && (await found.click({ timeout: 2_000 }).then(() => true, () => false))) break; // prettier-ignore
+      }
     }
   }
 
   /** If MitID suggests something else first, the code display is chosen. */
   const clicked = new Set();
-  async function chooseCodeDisplay() {
+  let empty = 0; // since when the field for the code has been on its way
+  async function chooseCodeDisplay(said) {
+    // The field comes a little after the rest of the page, in a frame that is empty until then.
+    const coming = (/engangskode/i.test(said) || frames().length > 1) && !QR.test(said);
+    if (!coming) empty = 0;
+    else if (Date.now() - (empty ||= Date.now()) < 3 * againMs) return;
     for (const name of [/kodeviser/i, /skift.*identifikationsmiddel/i]) {
       const choice = ["button", "link", "radio"]
         .map((role) => page.getByRole(role, { name }))
@@ -252,10 +281,11 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   let last = null;
   for (let attempt = 1; ; attempt++) {
     report.step = "code";
+    empty = 0;
     let fields = await wait([
       codeField,
       async (said) => {
-        if (!(await userField(said))) await chooseCodeDisplay();
+        if (!(await userField(said))) await chooseCodeDisplay(said);
         else if (WRONG.test(said)) throw new Stop("wrong_user");
       },
     ]);
@@ -267,9 +297,9 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     const said = await text();
     fields = onMitid() && (await codeField(said));
     if (!fields) throw new Stop("changed");
-    for (const field of fields) await field.fill("");
+    for (const field of fields) await field.fill("").catch(() => {});
     const again = codeRefused(said);
-    await enter(fields, code, /fortsæt/i);
+    await enter(fields, code, /fortsæt|godkend/i);
     let next = await wait([async (said) => (await passwordField(said)) && {}, again]);
     if (!next.again) {
       report.step = "password";

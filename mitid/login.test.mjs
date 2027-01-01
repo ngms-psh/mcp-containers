@@ -58,6 +58,28 @@ test("the button before MitID is pressed again when the page was not ready for i
   assert.equal((await login([CODE], { againMs: 500 })).ok, true);
 });
 
+test("the code and the password on the page itself", async () => {
+  site.framed = false;
+  assert.equal((await login()).ok, true);
+  assert.deepEqual(fields(), ["user", "code", "password"]);
+});
+
+test("it waits for the code field and does not choose something else", async () => {
+  site.quiet = true;
+  assert.equal((await login([WRONG, CODE])).ok, true);
+  assert.ok(!site.asked.includes(`${MITID}/skift`));
+});
+
+test("nothing is typed in a frame from another address", async () => {
+  for (const host of ["login.nemlog-in.dk", "other.sundhed.dk"]) {
+    site.pages[`${MITID}/user`] = () => `${site.parts.top()}Engangskode<iframe src="https://${host}/frame"></iframe>`;
+    site.pages[`${host}/frame`] = () => site.parts.codeForm("");
+    const { reason, saw } = await login();
+    assert.deepEqual([reason, saw.fields], ["changed", ["tel in a frame"]]);
+  }
+  never("code");
+});
+
 test("a field for each digit", async () => {
   site.digits = true;
   assert.equal((await login()).ok, true);
@@ -149,18 +171,18 @@ test("after something was typed, the log has nothing that a page says, and no ne
   const name = "<h1 class=mitid-core-new>Hej Example Person</h1><button>Example Person</button>";
   site.pages["www.sundhed.dk/borger/min-side/"] = () => name;
   let { reason, saw, expected } = await login();
-  assert.deepEqual([reason, saw, expected.host], ["changed", { host: "www.sundhed.dk", path: "/.../.../", parts: ["mitid-core-new"] }, "www.sundhed.dk"]);
+  assert.deepEqual([reason, saw, expected.host], ["changed", { host: "www.sundhed.dk", path: "/.../.../", parts: ["mitid-core-new"], fields: [] }, "www.sundhed.dk"]);
   site.pages[`${MITID}/code`] = () => ({ to: `https://${MITID}/login/Example-Person` });
   site.pages[`${MITID}/login/Example-Person`] = () => name;
   ({ reason, saw } = await login());
-  assert.deepEqual([reason, saw], ["changed", { host: MITID, path: "/login/...", parts: ["mitid-core-new"] }]);
+  assert.deepEqual([reason, saw], ["changed", { host: MITID, path: "/login/...", parts: ["mitid-core-new"], fields: [] }]);
 });
 
 test("the rest of the code is not typed when the page goes to another address", async () => {
   site.digits = true;
-  const page = (at) => `${site.parts.code("")}<script>document.querySelectorAll("input")[1].oninput = () => (${at});</script>`;
+  const page = (at) => `${site.parts.codeForm("")}<script>document.querySelectorAll("input")[1].oninput = () => (${at});</script>`;
   site.pages[`${MITID}/user`] = () => page('location = "https://other.sundhed.dk/x"');
-  site.pages["other.sundhed.dk/x"] = () => site.parts.code("") + "<script>for (const one of document.querySelectorAll('input')) one.oninput = () => fetch('/got');</script>";
+  site.pages["other.sundhed.dk/x"] = () => site.parts.codeForm("") + "<script>for (const one of document.querySelectorAll('input')) one.oninput = () => fetch('/got');</script>";
   assert.equal((await login()).ok, false);
   assert.ok(!site.asked.includes("other.sundhed.dk/got"));
 });
