@@ -95,7 +95,8 @@ export function client({ gate, allowed, may, signal, trust, ms = 20_000 }) {
     const sent = {
       Accept: json === undefined ? "text/html,application/json" : "application/json",
       "Accept-Language": "da",
-      "User-Agent": "node",
+      "User-Agent": "python-requests/2.32.3", // an honest automation client, as the reference projects send; MitID's edge refuses a browser User-Agent from a non-browser client
+
       ...headers,
       ...(cookie && { Cookie: cookie }),
       ...(body !== undefined && { "Content-Type": type, "Content-Length": Buffer.byteLength(body) }),
