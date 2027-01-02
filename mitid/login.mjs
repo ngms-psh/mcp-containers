@@ -69,20 +69,24 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
   const began = Date.now();
   const report = { step: "network", words: [], times: {} };
   const time = (name) => (report.times[name] = Math.round((Date.now() - began) / 100) / 10);
-  let gate, browser;
+  let gate, launching;
   let see = async () => null; // what was expected and what was seen
-  const close = () => browser?.close().catch(() => {});
+  const close = () => launching?.then((browser) => browser.close()).catch(() => {});
   signal?.addEventListener("abort", close, { once: true });
   try {
-    if (!(await until(() => tunnelIsUp(tunnel), waitMs, signal))) throw new Stop("no_network");
-    report.step = "start";
+    // The browser starts while the tunnel does.
     gate = await openGate(service.allowed, tunnel);
-    browser = await chromium.launch({
+    launching = chromium.launch({
       channel: "chromium",
       args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"],
       ...launch,
       proxy: { server: gate.address },
     });
+    launching.then(() => time("browser"), () => {});
+    if (!(await until(() => tunnelIsUp(tunnel), waitMs, signal))) throw new Stop("no_network");
+    time("network");
+    report.step = "start";
+    const browser = await launching;
     // Always an empty browser: NemLog-in refuses a login when an old one is half finished.
     const page = await (
       await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context })
@@ -341,6 +345,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   await page.goto(service.start, { waitUntil: "domcontentloaded", timeout: waitMs }).catch(() => {
     throw new Stop(within(new URL(going).hostname, service.allowed) ? "no_page" : "wrong_address");
   });
+  time("page");
   report.step = "user";
   const left = [...(service.before ?? [])];
   let pressed = 0;

@@ -19,6 +19,7 @@ export function entra({ tenant, audience, callers, authority = "https://login.mi
     cooldownDuration: AGAIN_MS,
     timeoutDuration: 10_000,
   });
+  keys.reload().catch(() => {}); // while the app starts, so the first call does not wait for it. That call tries again if this fails
   const rules = {
     algorithms: ["RS256"],
     issuer: `${authority}/${tenant}/v2.0`,
