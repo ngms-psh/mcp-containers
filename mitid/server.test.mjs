@@ -470,7 +470,7 @@ test("the caller asks the person about new terms, and can read them", async (t) 
     for (const accept of ["ja", 1, undefined]) assert.equal((await call("POST", `/login/${id}/terms`, { accept })).status, 400);
     assert.equal((await call("POST", `/login/${id}/terms`, { accept: true })).status, 202);
   }, { readTerms });
-  await yes.until(yes.id, "code");
+  assert.equal((await yes.until(yes.id, "code")).terms_accepted, 1);
   assert.deepEqual([read, yes.site.accepted], [[TERMS.link.url], [TERMS.type]]);
   assert.equal((await yes.call("GET", `/login/${yes.id}/terms`)).status, 409); // they are not kept
   await yes.call("POST", `/login/${yes.id}/code`, { code: CODE });
@@ -491,4 +491,20 @@ test("a caller that can't ask about terms is told why the login stopped", async 
   assert.equal((await call("POST", "/login", { service: "sundhed", terms: "ja" })).status, 400);
   const { id } = await call("POST", "/login", { service: "sundhed", method: "http" });
   assert.equal((await until(id, "done")).reason, "terms");
+});
+
+test("terms that we do not know never go on with the browser, and a missing document is in the log", async (t) => {
+  const { site, call, until, log } = await startReal(t);
+  site.terms = [{ ...TERMS, type: "<b>" }];
+  const begin = () => call("POST", "/login", { service: "sundhed", method: "auto", terms: true });
+  const { id } = await begin();
+  const { reason, method, terms_accepted } = await until(id, "done");
+  assert.deepEqual([reason, method, terms_accepted], ["changed", "http", undefined]);
+  site.terms = [TERMS];
+  const next = await begin();
+  await until(next.id, "terms");
+  assert.equal((await call("GET", `/login/${next.id}/terms`)).document, null);
+  assert.equal(JSON.parse(log.at(-1)).document.got, "no way to get it");
+  await call("DELETE", `/login/${next.id}`);
+  await until(next.id, "done");
 });

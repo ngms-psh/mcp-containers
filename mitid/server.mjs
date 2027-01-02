@@ -106,12 +106,12 @@ export const methods = (always) => ({
 
 /** With the way `auto`, a login without a browser can go on with one, once, and only before the person is asked for a code: when a site did
  *  not answer, or answered in a way that we don't know. Never when MitID gave an error of its own (`refused`), or a site
- *  said no, because that is not for us to get around. */
-const goesOn = ({ reason, refused, saw }) => !refused && ["no_page", "changed"].includes(reason) && ![401, 403, 429].includes(saw?.status);
+ *  said no, because that is not for us to get around. Nor when it was about new terms, which are for the person. */
+const goesOn = ({ reason, refused, terms, saw }) => !refused && !terms && ["no_page", "changed"].includes(reason) && ![401, 403, 429].includes(saw?.status);
 
 /** `run` has the ways to log in by their names, each with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
  *  for each service with `app`, what takes its one-time code. */
-export function createServer({ may, run, credentials, check, browser, readTerms = async () => null, finish = {}, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
+export function createServer({ may, run, credentials, check, browser, readTerms = async () => ({ missing: "no way to get it" }), finish = {}, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
   let begun = []; // when the logins of the last hour began
   let refused = 0; // codes in a row, also from one login to the next
@@ -124,7 +124,7 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
 
   function begin(name, method, keep, terms, more, correlation) {
     now?.stop.abort();
-    const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now(), began: Date.now() };
+    const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, accepted: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now(), began: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
     const askForCode = (attempt, last) => {
       Object.assign(login, { state: "code", attempt, last });
@@ -146,7 +146,7 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
       Object.assign(login, { state: "terms", terms: given });
       return new Promise((resolve) => {
         const timer = setTimeout(() => login.decide(null), codeMs);
-        login.wait = () => timer.refresh(); // longer, for somebody who asks what the terms say
+        login.moreTime = () => timer.refresh(); // longer, for somebody who asks what the terms say
         login.decide = (yes) => {
           clearTimeout(timer);
           Object.assign(login, { decide: null, terms: null, document: null, state: "checking" }); // the terms are not kept
@@ -180,7 +180,7 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
           if (id && signal.aborted) await browser.drop(correlation);
           return signal.aborted ? null : id;
         };
-        const logInWith = (way) => run[(used = way)]({ service, credentials: found, askForCode: askWhenReady, askForTerms: terms ? askAboutTerms : undefined, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal });
+        const logInWith = (way) => run[(used = way)]({ service, credentials: found, askForCode: askWhenReady, askForTerms: terms ? askAboutTerms : undefined, accepted: () => login.accepted++, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal });
         result = found ? await logInWith(used) : { ok: false, reason: "no_login" };
         if (method === AUTO && !result.ok && !asked && !signal.aborted && goesOn(result)) {
           const { ok, ...first } = result;
@@ -204,9 +204,10 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
     return login;
   }
 
-  const shown = ({ id, state, attempt, tries, last, method, result }) => ({
+  const shown = ({ id, state, attempt, accepted, tries, last, method, result }) => ({
     id,
     state,
+    ...(accepted && { terms_accepted: accepted }),
     ...(state === "code" && { attempt, of: tries, last }),
     ...(result && { method, ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {}, held: result.held ?? null, error_code: result.errorCode ?? null, site: result.site ?? null }),
   });
@@ -254,9 +255,13 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
     if (method === "GET" && what === "terms") {
       const { terms } = login;
       if (!terms) return [409];
-      login.wait();
+      login.moreTime();
       login.document ??= readTerms(terms, login.stop.signal); // once, also when two ask
-      const document = await login.document;
+      let document = await login.document;
+      if (document.missing) {
+        log(JSON.stringify({ terms: terms.kind, document: { expected: "a PDF or a page at mitid.dk", got: document.missing }, correlation_id: login.correlation }));
+        login.document = document = null; // it is tried again the next time
+      }
       return [200, { title: terms.title, summary: terms.summary, consent: terms.consent, document }];
     }
     if (method === "POST" && what === "terms") {

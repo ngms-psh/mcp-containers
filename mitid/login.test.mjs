@@ -527,7 +527,9 @@ test("new terms are for the person to accept, and then the login goes on", async
   site.pages[`${MITID}/user`] = at.user;
   const asked = [];
   const askForTerms = async (terms) => (asked.push(terms.kind, terms.link), true);
-  const result = await login([CODE], { askForTerms });
+  let accepted = 0;
+  const result = await login([CODE], { askForTerms, accepted: () => accepted++ });
+  assert.equal(accepted, 1);
   assert.deepEqual([result.ok, result.terms, asked], [true, ["terms-and-conditions"], ["terms-and-conditions", "https://www.mitid.dk/vilkaar"]]);
   site.accepted = [];
   site.pages[`${MITID}/user`] = at.code;

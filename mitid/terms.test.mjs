@@ -13,13 +13,13 @@ test("the document is only from MitID's own addresses, and nothing else can be r
   assert.deepEqual(await read({ link: "https://www.mitid.dk/files/Vilkår.pdf" }), { type: "application/pdf", data: Buffer.from("%PDF-1.6 x").toString("base64") });
   const before = site.asked.length;
   for (const link of ["", "x", "http://www.mitid.dk/vilkaar", "https://www.mitid.dk:444/vilkaar", "https://mitid.dk.example.com/", "https://www.sundhed.dk/medicin", "https://a@www.mitid.dk/"]) {
-    assert.equal(await read({ link }), null, link);
+    assert.match((await read({ link })).missing, /address/, link);
   }
   assert.equal(site.asked.length, before);
   site.pages["www.mitid.dk/vilkaar"] = () => ({ to: "https://www.sundhed.dk/medicin" });
-  assert.equal(await read({ link: "https://www.mitid.dk/vilkaar" }), null);
+  assert.deepEqual(await read({ link: "https://www.mitid.dk/vilkaar" }), { missing: "address at www.sundhed.dk" });
   assert.ok(!site.asked.includes("www.sundhed.dk/medicin"));
-  assert.equal(await read({ link: "https://www.mitid.dk/findes-ikke" }), null);
+  assert.deepEqual(await read({ link: "https://www.mitid.dk/findes-ikke" }), { missing: "status 404" });
 });
 
 test("a text can be by itself or in an object, and strange ones are left out", () => {

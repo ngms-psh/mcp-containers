@@ -8,14 +8,14 @@ import { ABOUT_A_SITE, CODE_TRIES, errorOf, LOCKED_CODE, program, siteOf, Stop, 
 import { codeProof, passwordProof, start } from "./proof.mjs";
 import { client, forms, NoAnswer } from "./requests.mjs";
 import { until } from "./site.mjs";
-import { SESSION_ENDED, termsOf } from "./terms.mjs";
+import { agreed, SESSION_ENDED } from "./terms.mjs";
 
 const MITID = "https://www.mitid.dk";
 const CORE = `${MITID}/mitid-core-client-backend`;
 const CODE_DISPLAY = "S1"; // MitID's name for a code display and then the password
 
 /** Takes the same as logIn in login.mjs, apart from the browser, and gives the same. When it got in, it always logs off again. */
-export async function logInByHttp({ service, credentials, askForCode, askForTerms, tries = CODE_TRIES, tunnel, signal, ...options }) {
+export async function logInByHttp({ service, credentials, askForCode, askForTerms, accepted, tries = CODE_TRIES, tunnel, signal, ...options }) {
   const { waitMs = 30_000, requestMs = 20_000, trust } = options;
   const start = Date.now();
   const report = { step: "network", times: {} };
@@ -35,7 +35,7 @@ export async function logInByHttp({ service, credentials, askForCode, askForTerm
       if (!last.typed) for (const part of url.pathname.split("/")) last.known.add(part);
     };
     web = client({ gate: gate.address, allowed: service.allowed, may, signal, trust, ms: requestMs });
-    await steps({ web, service, credentials, askForCode, askForTerms, tries, signal, waitMs, report, time, last });
+    await steps({ web, service, credentials, askForCode, askForTerms, accepted, tries, signal, waitMs, report, time, last });
     return { ok: true, ...report };
   } catch (error) {
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : error instanceof NoAnswer ? "no_page" : "failed";
@@ -75,7 +75,7 @@ function parsed(body) {
   }
 }
 
-async function steps({ web, service, credentials, askForCode, askForTerms, tries, signal, waitMs, report, time, last }) {
+async function steps({ web, service, credentials, askForCode, askForTerms, accepted, tries, signal, waitMs, report, time, last }) {
   const page = { Origin: `https://${service.mitid}`, Referer: `https://${service.mitid}/` };
 
   /** Asks MitID, and gives the status and the JSON of the answer. */
@@ -96,18 +96,13 @@ async function steps({ web, service, credentials, askForCode, askForTerms, tries
     return status >= 500 ? new Stop("no_page") : unfamiliar(code, what);
   };
 
-  /** It is for the person to accept new terms, each kind once. Without `askForTerms` nobody can ask them. */
+  /** It is for the person to accept new terms. */
   async function accept(given, session) {
-    const terms = termsOf(given);
-    const before = report.terms ?? [];
-    report.terms = [...before, terms?.kind ?? "unexpected"];
-    if (!askForTerms) throw new Stop("terms");
-    if (!terms || before.includes(terms.kind)) throw changed("terms");
-    const yes = await askForTerms(terms);
-    if (signal?.aborted) throw new Stop("cancelled");
-    if (yes !== true) throw new Stop("terms");
+    const terms = await agreed(given, { askForTerms, report, signal });
+    web.close(); // the person took their time
     const sent = await mitid("PUT", `${CORE}/v1/authentication-sessions/${session}/legaldocument`, { documentType: terms.kind });
     if (sent.status < 200 || sent.status > 299) throw refused(sent, "legaldocument");
+    accepted?.();
   }
 
   /** What the person must do next, and why the last thing was refused, if it was. */
