@@ -24,6 +24,9 @@ export const REASONS = {
   wrong_password: "MitID refused the password, which is only tried once",
   locked: "MitID says that something is blocked",
   changed: "the page is not one we know",
+  terms: "MitID has new terms that the person has not accepted",
+  program_refused: "MitID refused this program, whoever logs in",
+  unknown_error: "MitID gave an error code that we do not know",
   cancelled: "someone stopped it",
   no_code_display: "MitID does not offer a code display to the person",
   ended_by_mitid: "MitID ended the login",
@@ -38,6 +41,7 @@ const WORDS = ["bruger-id", "engangskode", "kodeviser", "adgangskode", "fortsæt
 const LOCKED_NOW = /\b(er|blevet)\s+(\S+\s+)?(spærret|blokeret)/i; // and not that it will be after more wrong ones
 const QR = /\bqr\b/i;
 const LOCKED = /spærret|blokeret/i;
+export const LOCKED_CODE = /lock|block|suspend/i; // in the error codes of MitID
 const EXPIRED = /udløbet|for gammel/i;
 const WRONG = /forkert|ugyldig|ikke korrekt|ikke gyldig|findes ikke|prøv igen/i;
 const TEXT = 'input:not([type]), input[type="text"], input[type="tel"], input[type="number"]';
@@ -49,12 +53,21 @@ const MITID = ["mitid.dk"];
 const NEXT = /\/authentication-sessions\/([^/]+)\/next$/; // where MitID's page asks what the person must do next
 
 export class Stop extends Error {
-  /** `unexpected` is the name of what was not as it should be, for the log. */
-  constructor(reason, unexpected) {
+  /** `unexpected` is the name of what was not as it should be, for the log. `code` is MitID's own, for `unknown_error`. */
+  constructor(reason, unexpected, code) {
     super(reason);
-    Object.assign(this, { reason, unexpected });
+    Object.assign(this, { reason, unexpected, code });
   }
 }
+
+export const ABOUT_A_SITE = ["no_page", "changed"]; // the reasons where it matters whose site it was
+/** Whose site it was: the service's own, or MitID's with NemLog-in in front of it. */
+export const siteOf = (host) => (within(host, ["mitid.dk", "nemlog-in.dk"]) ? "mitid" : "service");
+export const WRONG_PASSWORD = ["PASSWORD_INVALID", "core.psd2.error"]; // the last one is what other projects have seen
+const FAMILIAR = ["TOTP_INVALID", ...WRONG_PASSWORD]; // what was typed was wrong, which has its own reasons
+/** For an answer that we don't know. MitID's own code says more than that it was not as it should be. */
+export const unfamiliar = (code, what) =>
+  code && code !== "unexpected" && !FAMILIAR.includes(code) ? new Stop("unknown_error", what, code) : new Stop("changed", what);
 
 /**
  * `askForCode(attempt, last)` gives six digits, or nothing when nobody typed them. It is first
@@ -98,7 +111,8 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
   } catch (error) {
     const reason = signal?.aborted ? "cancelled" : error instanceof Stop ? error.reason : "failed";
     const saw = reason === "cancelled" ? null : await see().catch(() => null);
-    return { ok: false, reason, ...report, ...saw };
+    if (ABOUT_A_SITE.includes(reason) && report.host) report.site = siteOf(report.host);
+    return { ok: false, reason, ...(error.code && reason === "unknown_error" && { errorCode: error.code }), ...report, ...saw };
   } finally {
     signal?.removeEventListener("abort", close);
     await close();
@@ -115,10 +129,11 @@ async function nextStep(response) {
 }
 
 /** MitID's own code and number for an error, which are the same for everyone. */
-export function errorOf({ answer }) {
+export function errorOf({ answer }, secrets = []) {
   const error = answer?.errors?.[0];
   if (!error) return null;
-  const known = (value) => (typeof value === "string" && /^[A-Za-z0-9_.]{1,60}$/.test(value) ? value : "unexpected");
+  const secret = (value) => secrets.some((one) => value.toLowerCase().includes(one.toLowerCase()));
+  const known = (value) => (typeof value === "string" && /^[A-Za-z0-9_.-]{1,60}$/.test(value) && !secret(value) ? value : "unexpected");
   return { code: known(error.errorCode), number: known(error.userMessage?.supportErrorId) };
 }
 
@@ -191,12 +206,20 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     }
   });
   let lastError = null; // from MitID, about what was typed last
+  let terms = false; // MitID shows them in place of the next step
+  let stoppedByMitid = false;
+  let answered = { status: 0, host: "" }; // the last page that the browser went to
   const learn = (step) => {
-    lastError = errorOf(step);
+    lastError = errorOf(step, Object.values(credentials));
+    terms = Boolean(step.answer?.terms);
+    stoppedByMitid = Boolean(step.answer?.flowCancelled);
     if (lastError) report.errors = [...(report.errors ?? []), lastError];
     const found = program(step, Object.values(credentials));
     if (found) report.programs = { ...report.programs, ...found };
   };
+  page.on("response", (response) => {
+    if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) answered = { status: response.status(), host: new URL(response.url()).hostname };
+  });
   page.on("response", (response) => nextStep(response).then((step) => step && learn(step)).catch(() => {})); // it is mostly for the log, so the login goes on
   const failed = () => page.url().startsWith("chrome-error:");
   const refused = () => Boolean(strayed) || (failed() && !within(new URL(going).hostname, service.allowed));
@@ -240,7 +263,12 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     }, waitMs); // prettier-ignore
     if (found) return found;
     if (refused()) throw new Stop("wrong_address");
-    throw new Stop(stuck?.reason ?? "changed");
+    if (terms) throw new Stop("terms"); // first, for the terms can also say when a MitID is blocked
+    if (stuck) throw new Stop(stuck.reason);
+    if (answered.status === 403 && within(answered.host, MITID)) throw new Stop("program_refused");
+    if (answered.status >= 500) throw new Stop("no_page");
+    if (stoppedByMitid) throw new Stop("ended_by_mitid");
+    throw LOCKED_CODE.test(lastError?.code ?? "") ? new Stop("locked") : unfamiliar(lastError?.code);
   }
 
   /** The visible fields of a step, which MitID names on the page. */
@@ -314,7 +342,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     const { code } = lastError ?? {};
     if (LOCKED_NOW.test(box)) return "locked";
     const wrong = WRONG.test(box) || EXPIRED.test(box);
-    if (code === "PASSWORD_INVALID" || (code !== "TOTP_INVALID" && wrong && /adgangskode/i.test(box))) return "wrong_password";
+    if (WRONG_PASSWORD.includes(code) || (code !== "TOTP_INVALID" && wrong && /adgangskode/i.test(box))) return "wrong_password";
     if (code === "TOTP_INVALID" || (wrong && /engangskode|kodeviser/i.test(box))) return EXPIRED.test(box) ? "expired_code" : "wrong_code";
     return null;
   }
