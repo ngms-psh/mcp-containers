@@ -9,6 +9,7 @@ import { within } from "./gate.mjs";
 import { CODE_TRIES, logIn } from "./login.mjs";
 import { logInByHttp } from "./login_http.mjs";
 import { SERVICES } from "./services.mjs";
+import { documents } from "./terms.mjs";
 
 const CODE_MS = 180_000; // to find the code display and type the code
 const ALONE_MS = 60_000; // nobody asks how it goes any more
@@ -110,7 +111,7 @@ const goesOn = ({ reason, refused, saw }) => !refused && ["no_page", "changed"].
 
 /** `run` has the ways to log in by their names, each with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
  *  for each service with `app`, what takes its one-time code. */
-export function createServer({ may, run, credentials, check, browser, finish = {}, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
+export function createServer({ may, run, credentials, check, browser, readTerms = async () => null, finish = {}, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
   let begun = []; // when the logins of the last hour began
   let refused = 0; // codes in a row, also from one login to the next
@@ -121,7 +122,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     refusedAt = clock();
   }
 
-  function begin(name, method, keep, more, correlation) {
+  function begin(name, method, keep, terms, more, correlation) {
     now?.stop.abort();
     const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now(), began: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
@@ -141,6 +142,19 @@ export function createServer({ may, run, credentials, check, browser, finish = {
         login.stop.signal.addEventListener("abort", () => login.give?.(null), { once: true });
       });
     };
+    const askForTerms = (given) => {
+      Object.assign(login, { state: "terms", terms: given });
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => login.decide(null), codeMs);
+        login.wait = () => timer.refresh(); // longer, for somebody who asks what the terms say
+        login.decide = (yes) => {
+          clearTimeout(timer);
+          Object.assign(login, { decide: null, terms: null, document: null, state: "checking" }); // the terms are not kept
+          resolve(yes);
+        };
+        login.stop.signal.addEventListener("abort", () => login.decide?.(null), { once: true });
+      });
+    };
     const service = { ...services[name], ...more };
     (async () => {
       let result;
@@ -156,13 +170,17 @@ export function createServer({ may, run, credentials, check, browser, finish = {
           await ready;
           return signal.aborted ? null : askForCode(attempt, last);
         };
+        const askAboutTerms = async (given) => {
+          asked = true;
+          return signal.aborted ? null : askForTerms(given);
+        };
         const handOver = async (open) => {
           if (!(await ready) || signal.aborted) return null;
           const id = await browser.give(open, correlation);
           if (id && signal.aborted) await browser.drop(correlation);
           return signal.aborted ? null : id;
         };
-        const logInWith = (way) => run[(used = way)]({ service, credentials: found, askForCode: askWhenReady, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal });
+        const logInWith = (way) => run[(used = way)]({ service, credentials: found, askForCode: askWhenReady, askForTerms: terms ? askAboutTerms : undefined, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal });
         result = found ? await logInWith(used) : { ok: false, reason: "no_login" };
         if (method === AUTO && !result.ok && !asked && !signal.aborted && goesOn(result)) {
           const { ok, ...first } = result;
@@ -199,13 +217,14 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     if (method === "GET" && root === "health" && id === undefined) return [200, { ok: true }];
     if (root !== "login" || more.length) return [404];
     if (method === "POST" && id === undefined) {
-      const { service, method: way = "browser", keep = false, start, stop } = await body(request);
+      const { service, method: way = "browser", keep = false, terms = false, start, stop } = await body(request);
       if (!Object.hasOwn(services, service ?? "")) return [400];
       if (typeof way !== "string" || !(way === AUTO || Object.hasOwn(run, way))) return [400];
       if (way !== "browser" && (!services[service].http || keep)) return [400];
       if (start !== undefined && !isIn(start, services[service].starts ?? [])) return [400];
       if (!start && !services[service].start) return [400];
       if (services[service].app && (keep || !finish[service])) return [400];
+      if (typeof terms !== "boolean") return [400];
       if (typeof keep !== "boolean" || (keep && !browser)) return [400];
       if (stop !== undefined && (!keep || !isHttps(stop) || isIn(stop, services[service].allowed))) return [400];
       if (refused >= CODE_TRIES && clock() - refusedAt < REFUSED_MS) return [423];
@@ -213,7 +232,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       if (LIMITS.some(([most, ms]) => since(ms).length >= most)) return [429];
       begun = since(LIMITS.at(-1)[1]);
       begun.push(clock());
-      now = begin(service, way, keep, { ...(start && { start }), ...(stop && { stop }) }, correlationId(request));
+      now = begin(service, way, keep, terms, { ...(start && { start }), ...(stop && { stop }) }, correlationId(request));
       return [202, shown(now)];
     }
     const login = now;
@@ -230,6 +249,21 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       if (typeof code !== "string" || !/^\d{6}$/.test(code)) return [400];
       if (!login.give) return [409];
       login.give(code);
+      return [202, shown(login)];
+    }
+    if (method === "GET" && what === "terms") {
+      const { terms } = login;
+      if (!terms) return [409];
+      login.wait();
+      login.document ??= readTerms(terms, login.stop.signal); // once, also when two ask
+      const document = await login.document;
+      return [200, { title: terms.title, summary: terms.summary, consent: terms.consent, document }];
+    }
+    if (method === "POST" && what === "terms") {
+      const { accept } = await body(request);
+      if (typeof accept !== "boolean") return [400];
+      if (!login.decide) return [409];
+      login.decide(accept);
       return [202, shown(login)];
     }
     return [404];
@@ -293,6 +327,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     credentials: keyVault(process.env.VAULT_URL),
     browser: process.env.BROWSER_URL && browserApp(process.env.BROWSER_URL, process.env.BROWSER_RESOURCE),
     finish: process.env.DIGITAL_POST_URL ? { eboks: postApp(process.env.DIGITAL_POST_URL, process.env.DIGITAL_POST_RESOURCE) } : {},
+    readTerms: documents({ tunnel }),
     check: process.env.CHECK || "http://127.0.0.1:8081/check",
   }).listen(8080, () => console.log("ready"));
 }

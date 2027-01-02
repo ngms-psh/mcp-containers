@@ -104,7 +104,7 @@ test("the login goes on in the other browser, with everything it had", async () 
   assert.match(await (await mcp(done.held))("browser_snapshot"), /heading \\"Medicinkort/);
   assert.match(await use("browser_close"), /Not allowed/);
 
-  const files = () => ["/dev/shm", "."].flatMap((dir) => readdirSync(dir, { recursive: true }).map(String)).filter((name) => /login-|playwright-mcp/.test(name));
+  const files = () => ["/dev/shm", "."].flatMap((dir) => readdirSync(dir, { recursive: true }).map(String)).filter((name) => /(^|\/)login-|playwright-mcp/.test(name));
   assert.ok(files().every((name) => name.startsWith("login-")) && files().length);
   assert.deepEqual(await held(done.held, "DELETE"), { status: 200, logged_off: true });
   assert.deepEqual(files(), []);

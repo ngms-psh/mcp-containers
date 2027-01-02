@@ -5,6 +5,7 @@ import { afterEach, test } from "node:test";
 import { chromium } from "playwright-core";
 
 import { CODE, fakeSite, PASSWORD, USER } from "./fake.mjs";
+import { TERMS } from "./fake_api.mjs";
 import { browserApp, createServer, keyVault, methods, postApp } from "./server.mjs";
 import { SERVICES } from "./services.mjs";
 
@@ -435,4 +436,59 @@ test("a login that goes on with the browser counts as one", async () => {
     assert.equal((await until(id, "done")).method, "browser");
   }
   assert.equal((await call("POST", "/login", { service: "sundhed", method: "auto" })).status, 429);
+});
+
+/** The server with the real ways to log in, against the made-up MitID. */
+async function startReal(t, options = {}) {
+  const site = await fakeSite();
+  t.after(() => site.close());
+  const run = methods({ chromium, tunnel: site.tunnel, waitMs: 4_000, context: { ignoreHTTPSErrors: true } });
+  const { http } = run;
+  run.http = (given) => http({ trust: { rejectUnauthorized: false }, ...given });
+  return { site, ...(await start({ run, ...options })) };
+}
+
+test("the caller asks the person about new terms, and can read them", async (t) => {
+  const done = async (answer, more = {}) => {
+    const { site, call, until, log } = await startReal(t, { codeMs: 400, ...more });
+    site.terms = [TERMS];
+    const given = { service: "sundhed", method: "auto", terms: true };
+    const { id } = await call("POST", "/login", given);
+    await until(id, "terms");
+    await answer({ id, call });
+    return { id, site, call, until, log };
+  };
+  const document = { type: "text/plain", text: "Alt om vilkår" };
+  const read = [];
+  const readTerms = async (terms) => (read.push(terms.link), document);
+  const yes = await done(async ({ id, call }) => {
+    for (let i = 0; i < 4; i++) { // each time gives more time to answer
+      await new Promise((later) => setTimeout(later, 150));
+      const { status, text, ...found } = await call("GET", `/login/${id}/terms`);
+      assert.deepEqual([status, found], [200, { title: TERMS.title.text, summary: TERMS.summary, consent: "Jeg accepterer", document }]);
+    }
+    for (const accept of ["ja", 1, undefined]) assert.equal((await call("POST", `/login/${id}/terms`, { accept })).status, 400);
+    assert.equal((await call("POST", `/login/${id}/terms`, { accept: true })).status, 202);
+  }, { readTerms });
+  await yes.until(yes.id, "code");
+  assert.deepEqual([read, yes.site.accepted], [[TERMS.link.url], [TERMS.type]]);
+  assert.equal((await yes.call("GET", `/login/${yes.id}/terms`)).status, 409); // they are not kept
+  await yes.call("POST", `/login/${yes.id}/code`, { code: CODE });
+  const { ok, method } = await yes.until(yes.id, "done");
+  assert.deepEqual([ok, method], [true, "http"]);
+  assert.ok(!yes.log.join().includes("hemmelig"));
+  // A no and no answer stop it, and it never goes on with the browser.
+  for (const answer of [({ id, call }) => call("POST", `/login/${id}/terms`, { accept: false }), async () => {}]) {
+    const no = await done(answer);
+    const { reason, method } = await no.until(no.id, "done");
+    assert.deepEqual([reason, method, no.site.accepted], ["terms", "http", []]);
+  }
+});
+
+test("a caller that can't ask about terms is told why the login stopped", async (t) => {
+  const { site, call, until } = await startReal(t);
+  site.terms = [TERMS];
+  assert.equal((await call("POST", "/login", { service: "sundhed", terms: "ja" })).status, 400);
+  const { id } = await call("POST", "/login", { service: "sundhed", method: "http" });
+  assert.equal((await until(id, "done")).reason, "terms");
 });

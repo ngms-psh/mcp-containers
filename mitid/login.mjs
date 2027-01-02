@@ -6,6 +6,7 @@
 // expected and what was seen do, and where MitID's own programs are. `seen` and `program` make sure that nothing private is in that.
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
+import { SESSION_ENDED, termsOf } from "./terms.mjs";
 
 export const CODE_TRIES = 2; // three wrong codes in a row lock the code display for a while
 
@@ -25,6 +26,7 @@ export const REASONS = {
   locked: "MitID says that something is blocked",
   changed: "the page is not one we know",
   terms: "MitID has new terms that the person has not accepted",
+  expired: "MitID ended the login while the person was asked about the terms",
   program_refused: "MitID refused this program, whoever logs in",
   unknown_error: "MitID gave an error code that we do not know",
   cancelled: "someone stopped it",
@@ -49,6 +51,10 @@ const PASSWORD = 'input[type="password"]';
 const BOX = ".mitid-notification__content";
 const RETRY = "#mitid-retry-button"; // what MitID shows after an error when one may try again. There is no field until it is pressed
 
+const AGREE = "#mitid-accept-terms-check"; // the box before the button
+const ACCEPT = "#mitid-accept-terms-button";
+const TERMS = Symbol("new terms");
+
 const MITID = ["mitid.dk"];
 const NEXT = /\/authentication-sessions\/([^/]+)\/next$/; // where MitID's page asks what the person must do next
 
@@ -72,12 +78,13 @@ export const unfamiliar = (code, what) =>
 /**
  * `askForCode(attempt, last)` gives six digits, or nothing when nobody typed them. It is first
  * called when MitID is ready for the code. `last` is why the one before was refused.
+ * `askForTerms(terms)` gives true when the person accepts MitID's new terms, from terms.mjs. Without it, they stop the login.
  * `handOver(login)` gets the open login and gives its ID in the other browser, or null. Without it
  * the login is logged off again.
  * `finish({ state, code })` is for a service with `app`, and gives null when our own app could use the one-time code,
  * and otherwise a reason. It is not stopped once it has begun, because the code is then used.
  */
-export async function logIn({ chromium, service, credentials, askForCode, handOver, finish, tries = CODE_TRIES, tunnel, signal, ...options }) {
+export async function logIn({ chromium, service, credentials, askForCode, askForTerms, handOver, finish, tries = CODE_TRIES, tunnel, signal, ...options }) {
   const { waitMs = 30_000, stuckMs = 5_000, againMs = 3_000, launch = {}, context = {} } = options;
   const began = Date.now();
   const report = { step: "network", words: [], times: {} };
@@ -105,7 +112,7 @@ export async function logIn({ chromium, service, credentials, askForCode, handOv
       await browser.newContext({ locale: "da-DK", timezoneId: "Europe/Copenhagen", ...context })
     ).newPage();
     page.setDefaultTimeout(5_000);
-    await steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage: (tell) => (see = tell) });
+    await steps({ page, service, credentials, askForCode, askForTerms, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage: (tell) => (see = tell) });
     delete report.host; // only said when it stops
     return { ok: true, ...report };
   } catch (error) {
@@ -179,7 +186,7 @@ async function seen(page, { url, typed, known, secrets }) {
   return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), fields: fields.slice(0, 12) };
 }
 
-async function steps({ page, service, credentials, askForCode, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
+async function steps({ page, service, credentials, askForCode, askForTerms, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
   const onMitid = () => {
     const url = new URL(page.url());
     return url.protocol === "https:" && (service.mitid.startsWith(".") ? url.hostname.endsWith(service.mitid) : url.hostname === service.mitid);
@@ -206,12 +213,15 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     }
   });
   let lastError = null; // from MitID, about what was typed last
-  let terms = false; // MitID shows them in place of the next step
+  let terms = null; // MitID shows them in place of the next step
+  let accepting = false; // from the yes until MitID gives the next step
+  let expired = false;
   let stoppedByMitid = false;
   let answered = { status: 0, host: "" }; // the last page that the browser went to
   const learn = (step) => {
     lastError = errorOf(step, Object.values(credentials));
-    terms = Boolean(step.answer?.terms);
+    terms = step.answer?.terms ?? null;
+    accepting = false;
     stoppedByMitid = Boolean(step.answer?.flowCancelled);
     if (lastError) report.errors = [...(report.errors ?? []), lastError];
     const found = program(step, Object.values(credentials));
@@ -221,6 +231,11 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) answered = { status: response.status(), host: new URL(response.url()).hostname };
   });
   page.on("response", (response) => nextStep(response).then((step) => step && learn(step)).catch(() => {})); // it is mostly for the log, so the login goes on
+  page.on("response", async (response) => {
+    if (!report.terms || response.status() < 400 || !within(new URL(response.url()).hostname, MITID)) return;
+    const answer = await response.json().catch(() => null);
+    if (answer?.userMessage?.supportErrorId === SESSION_ENDED) expired = true;
+  });
   const failed = () => page.url().startsWith("chrome-error:");
   const refused = () => Boolean(strayed) || (failed() && !within(new URL(going).hostname, service.allowed));
   onPage(async () => {
@@ -253,6 +268,9 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     await wanted(async () => {
       // The browser stays on the page it had when it is sent to an app.
       if (ended || !onMitid()) return (found = await elsewhere()) || refused();
+      if (expired) return true;
+      if (accepting) return; // the page still shows the terms, and nothing in them is about the login
+      if (terms) return !askForTerms || (found = (await page.locator(ACCEPT).isVisible().catch(() => false)) && TERMS);
       const said = await text();
       report.words = WORDS.filter((word) => said.toLowerCase().includes(word));
       for (const look of looks) if ((found = await look(said))) return true;
@@ -261,14 +279,40 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
       if (now !== stuck?.reason) stuck = now && { reason: now, since: Date.now() };
       return stuck && Date.now() - stuck.since > stuckMs;
     }, waitMs); // prettier-ignore
+    if (found === TERMS) {
+      await accept();
+      return wait(looks, elsewhere);
+    }
     if (found) return found;
     if (refused()) throw new Stop("wrong_address");
-    if (terms) throw new Stop("terms"); // first, for the terms can also say when a MitID is blocked
+    if (expired) throw new Stop("expired");
+    if (terms && !askForTerms) {
+      report.terms = [termsOf(terms)?.kind ?? "unexpected"];
+      throw new Stop("terms");
+    }
+    if (terms || accepting) throw new Stop("changed", "terms");
     if (stuck) throw new Stop(stuck.reason);
     if (answered.status === 403 && within(answered.host, MITID)) throw new Stop("program_refused");
     if (answered.status >= 500) throw new Stop("no_page");
     if (stoppedByMitid) throw new Stop("ended_by_mitid");
     throw LOCKED_CODE.test(lastError?.code ?? "") ? new Stop("locked") : unfamiliar(lastError?.code);
+  }
+
+  /** It is for the person to accept new terms, each kind once. */
+  async function accept() {
+    const asked = termsOf(terms);
+    const before = report.terms ?? [];
+    report.terms = [...before, asked?.kind ?? "unexpected"];
+    if (!asked || before.includes(asked.kind)) throw new Stop("changed", "terms");
+    const yes = await askForTerms(asked);
+    if (signal?.aborted) throw new Stop("cancelled");
+    if (yes !== true) throw new Stop("terms");
+    if (!onMitid()) throw new Stop("wrong_address");
+    if (termsOf(terms)?.kind !== asked.kind) throw new Stop("changed", "terms"); // the person said yes to others
+    accepting = true;
+    // The box is only there for some kinds. The page hides the real one behind a drawing.
+    for (const box of await page.locator(AGREE).all()) if (!(await box.isChecked())) await box.evaluate((one) => one.click());
+    if (!(await page.locator(ACCEPT).click({ timeout: 2_000 }).then(() => true, () => false))) throw new Stop("changed", "terms"); // prettier-ignore
   }
 
   /** The visible fields of a step, which MitID names on the page. */
