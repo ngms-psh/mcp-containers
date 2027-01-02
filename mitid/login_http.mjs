@@ -4,7 +4,7 @@
 // Every answer is checked before the next step. If it is not what we expect, the login stops. It never tries to get
 // around MitID, it says nothing false about what it is, and the code and the password are never sent again by itself.
 import { openGate, tunnelIsUp, within } from "./gate.mjs";
-import { ABOUT_A_SITE, CODE_TRIES, errorOf, LOCKED_CODE, program, siteOf, Stop, unfamiliar } from "./login.mjs";
+import { ABOUT_A_SITE, CODE_TRIES, errorOf, LOCKED_CODE, program, siteOf, Stop, unfamiliar, WRONG_PASSWORD } from "./login.mjs";
 import { codeProof, passwordProof, start } from "./proof.mjs";
 import { client, forms, NoAnswer } from "./requests.mjs";
 import { until } from "./site.mjs";
@@ -12,7 +12,6 @@ import { until } from "./site.mjs";
 const MITID = "https://www.mitid.dk";
 const CORE = `${MITID}/mitid-core-client-backend`;
 const CODE_DISPLAY = "S1"; // MitID's name for a code display and then the password
-const WRONG_PASSWORD = ["PASSWORD_INVALID", "core.psd2.error"]; // the last one is what other projects have seen
 
 /** Takes the same as logIn in login.mjs, apart from the browser, and gives the same. When it got in, it always logs off again. */
 export async function logInByHttp({ service, credentials, askForCode, tries = CODE_TRIES, tunnel, signal, ...options }) {
@@ -84,13 +83,13 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     const { status, text: body } = await web.ask(method, address, { json, headers: page });
     last.status = status;
     const answer = parsed(body);
-    if (status >= 400) report.errors = [...(report.errors ?? []), errorOf({ answer: { errors: [answer ?? {}] } })];
+    if (status >= 400) report.errors = [...(report.errors ?? []), errorOf({ answer: { errors: [answer ?? {}] } }, Object.values(credentials))];
     return { status, answer };
   }
   const refused = ({ status, answer }, what) => {
     if (status >= 500) return new Stop("no_page");
     if (status === 403 && !answer) return new Stop("program_refused", what); // from what stands in front of MitID
-    const code = answer && errorOf({ answer: { errors: [answer] } }).code;
+    const code = answer && errorOf({ answer: { errors: [answer] } }, Object.values(credentials)).code;
     return LOCKED_CODE.test(code ?? "") ? new Stop("locked") : unfamiliar(code, what);
   };
 
@@ -101,7 +100,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     const { answer } = got;
     const found = program({ session, answer }, Object.values(credentials));
     if (found) report.programs = { ...report.programs, ...found };
-    const error = errorOf({ answer });
+    const error = errorOf({ answer }, Object.values(credentials));
     if (error) report.errors = [...(report.errors ?? []), error];
     if (answer.flowCancelled) throw new Stop("ended_by_mitid");
     if (answer.terms) {

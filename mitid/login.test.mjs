@@ -167,17 +167,23 @@ test("a box about something else is not a refused code", async () => {
   assert.deepEqual(fields(), ["user", "code"]);
 });
 
-test("new terms, and a program that MitID refuses, have their own reasons", async () => {
+test("new terms, a login that MitID ends, a page that is down and a refused program have their own reasons", async () => {
   const code = site.pages[`${MITID}/code`];
-  site.pages[`${MITID}/code`] = () => `<h1>Nye vilkår</h1><script>fetch("${NEXT}", { method: "POST" })</script>`;
+  site.pages[`${MITID}/code`] = () => `<h1>Nye vilkår</h1><p>MitID kan blive spærret</p><script>fetch("${NEXT}", { method: "POST" })</script>`;
   const next = site.pages[`${MITID}${NEXT}`];
   site.pages[`${MITID}${NEXT}`] = () => JSON.stringify({ terms: { title: "secret" } });
   const result = await login();
   assert.equal(result.reason, "terms");
   assert.ok(!JSON.stringify(result).includes("secret"));
+  site.pages[`${MITID}/code`] = () => `<h1>Login</h1><script>fetch("${NEXT}", { method: "POST" })</script>`;
+  site.pages[`${MITID}${NEXT}`] = () => JSON.stringify({ flowCancelled: true });
+  assert.equal((await login()).reason, "ended_by_mitid");
   Object.assign(site.pages, { [`${MITID}/code`]: code, [`${MITID}${NEXT}`]: next });
-  site.pages[`${MITID}/user`] = () => ({ html: "Access Denied", status: 403 });
+  site.pages[`${MITID}/user`] = () => ({ html: "Down", status: 503 });
   site.pages["login.nemlog-in.dk/"] = () => ({ to: `https://${MITID}/user` });
+  const down = await login();
+  assert.deepEqual([down.reason, down.site], ["no_page", "mitid"]);
+  site.pages[`${MITID}/user`] = () => ({ html: "Access Denied", status: 403 });
   assert.equal((await login()).reason, "program_refused");
 });
 

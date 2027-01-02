@@ -63,7 +63,8 @@ export class Stop extends Error {
 export const ABOUT_A_SITE = ["no_page", "changed"]; // the reasons where it matters whose site it was
 /** Whose site it was: the service's own, or MitID's with NemLog-in in front of it. */
 export const siteOf = (host) => (within(host, ["mitid.dk", "nemlog-in.dk"]) ? "mitid" : "service");
-const FAMILIAR = ["TOTP_INVALID", "PASSWORD_INVALID"]; // what was typed was wrong, which has its own reasons
+export const WRONG_PASSWORD = ["PASSWORD_INVALID", "core.psd2.error"]; // the last one is what other projects have seen
+const FAMILIAR = ["TOTP_INVALID", ...WRONG_PASSWORD]; // what was typed was wrong, which has its own reasons
 /** For an answer that we don't know. MitID's own code says more than that it was not as it should be. */
 export const unfamiliar = (code, what) =>
   code && code !== "unexpected" && !FAMILIAR.includes(code) ? new Stop("unknown_error", what, code) : new Stop("changed", what);
@@ -128,10 +129,11 @@ async function nextStep(response) {
 }
 
 /** MitID's own code and number for an error, which are the same for everyone. */
-export function errorOf({ answer }) {
+export function errorOf({ answer }, secrets = []) {
   const error = answer?.errors?.[0];
   if (!error) return null;
-  const known = (value) => (typeof value === "string" && /^[A-Za-z0-9_.]{1,60}$/.test(value) ? value : "unexpected");
+  const secret = (value) => secrets.some((one) => value.toLowerCase().includes(one.toLowerCase()));
+  const known = (value) => (typeof value === "string" && /^[A-Za-z0-9_.-]{1,60}$/.test(value) && !secret(value) ? value : "unexpected");
   return { code: known(error.errorCode), number: known(error.userMessage?.supportErrorId) };
 }
 
@@ -205,16 +207,18 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
   });
   let lastError = null; // from MitID, about what was typed last
   let terms = false; // MitID shows them in place of the next step
-  let refusedProgram = false;
+  let stoppedByMitid = false;
+  let answered = { status: 0, host: "" }; // the last page that the browser went to
   const learn = (step) => {
-    lastError = errorOf(step);
+    lastError = errorOf(step, Object.values(credentials));
     terms = Boolean(step.answer?.terms);
+    stoppedByMitid = Boolean(step.answer?.flowCancelled);
     if (lastError) report.errors = [...(report.errors ?? []), lastError];
     const found = program(step, Object.values(credentials));
     if (found) report.programs = { ...report.programs, ...found };
   };
   page.on("response", (response) => {
-    if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) refusedProgram = response.status() === 403 && within(new URL(response.url()).hostname, MITID);
+    if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) answered = { status: response.status(), host: new URL(response.url()).hostname };
   });
   page.on("response", (response) => nextStep(response).then((step) => step && learn(step)).catch(() => {})); // it is mostly for the log, so the login goes on
   const failed = () => page.url().startsWith("chrome-error:");
@@ -259,9 +263,11 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     }, waitMs); // prettier-ignore
     if (found) return found;
     if (refused()) throw new Stop("wrong_address");
+    if (terms) throw new Stop("terms"); // first, for the terms can also say when a MitID is blocked
     if (stuck) throw new Stop(stuck.reason);
-    if (refusedProgram) throw new Stop("program_refused");
-    if (terms) throw new Stop("terms");
+    if (answered.status === 403 && within(answered.host, MITID)) throw new Stop("program_refused");
+    if (answered.status >= 500) throw new Stop("no_page");
+    if (stoppedByMitid) throw new Stop("ended_by_mitid");
     throw LOCKED_CODE.test(lastError?.code ?? "") ? new Stop("locked") : unfamiliar(lastError?.code);
   }
 
@@ -336,7 +342,7 @@ async function steps({ page, service, credentials, askForCode, handOver, finish,
     const { code } = lastError ?? {};
     if (LOCKED_NOW.test(box)) return "locked";
     const wrong = WRONG.test(box) || EXPIRED.test(box);
-    if (code === "PASSWORD_INVALID" || (code !== "TOTP_INVALID" && wrong && /adgangskode/i.test(box))) return "wrong_password";
+    if (WRONG_PASSWORD.includes(code) || (code !== "TOTP_INVALID" && wrong && /adgangskode/i.test(box))) return "wrong_password";
     if (code === "TOTP_INVALID" || (wrong && /engangskode|kodeviser/i.test(box))) return EXPIRED.test(box) ? "expired_code" : "wrong_code";
     return null;
   }
