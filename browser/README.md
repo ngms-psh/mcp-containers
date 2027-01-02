@@ -56,7 +56,7 @@ Any other tool or argument is refused, whoever asks. The list is in `front.mjs`.
 ### An open login
 
 - **A browser of its own,** which is never used for other pages and only reaches the addresses that came with the login. `gate.mjs` stops all others, also redirects.
-- **One at a time, and only in memory.** It is logged off and closed after 3 minutes without a call, after 2 hours in all, when a new one comes, and when the app stops.
+- **One at a time, and only in memory.** It is logged off and closed after 3 minutes without a call, after `longest_minutes` in all, which Container App MitID sends with the login (1 to 480, 120 if not set), when a new one comes, and when the app stops.
 - **The same as it was:** cookies, local storage, IndexedDB, session storage of the page's own site, and the address.
 - It runs in the same container as the browser for other pages, so a page that breaks out of that one could reach it.
 

@@ -186,9 +186,15 @@ test("a code counts as refused when the login stops before MitID has answered", 
 });
 
 test("it stops when nobody types the code, or nobody asks any more", async () => {
-  const slow = await start({ codeMs: 30 });
+  const slow = await start({ minuteMs: 10 });
   const { id } = await slow.call("POST", "/login", { service: "sundhed" });
   assert.equal((await slow.until(id, "done")).reason, "no_code");
+  const longer = await slow.call("POST", "/login", { service: "sundhed", answer_minutes: 10 });
+  const began = Date.now();
+  assert.equal((await slow.until(longer.id, "done")).reason, "no_code");
+  assert.ok(Date.now() - began >= 80, "it waits as long as it is told");
+  const wrong = await slow.call("POST", "/login", { service: "sundhed", answer_minutes: 10_000 });
+  assert.equal((await slow.until(wrong.id, "done")).reason, "no_code"); // after the usual 3
   const left = await start({ aloneMs: 100 });
   await left.call("POST", "/login", { service: "sundhed" });
   await new Promise((later) => setTimeout(later, 1_300));
@@ -450,7 +456,7 @@ async function startReal(t, options = {}) {
 
 test("the caller asks the person about new terms, and can read them", async (t) => {
   const done = async (answer, more = {}) => {
-    const { site, call, until, log } = await startReal(t, { codeMs: 400, ...more });
+    const { site, call, until, log } = await startReal(t, { minuteMs: 133, ...more });
     site.terms = [TERMS];
     const given = { service: "sundhed", method: "auto", terms: true };
     const { id } = await call("POST", "/login", given);

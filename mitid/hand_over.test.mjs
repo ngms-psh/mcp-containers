@@ -209,6 +209,26 @@ test("a site is kept logged in with its own address, and one without an address 
   await second.held(two, "DELETE");
 });
 
+test("a login is logged off after the longest time it was given, also while it is used", async () => {
+  const { login, held, mitid, json } = await start({ holds: { minuteMs: 1_000 } });
+  const lasts = async (id) => {
+    for (const began = Date.now(); ; await new Promise((again) => setTimeout(again, 100))) if ((await held(id)).status === 404) return Date.now() - began;
+  };
+  const { held: short } = await login({ service: "sundhed", keep: true, longest_minutes: 3 });
+  const time = await lasts(short);
+  assert.ok(time > 1_000 && time < 8_000, `${time} ms`);
+  for (const began = Date.now(); site.session && Date.now() - began < 5_000; ) await new Promise((again) => setTimeout(again, 50)); // it is gone before it is logged off
+  assert.equal(site.session, false);
+  assert.equal(JSON.parse(log.findLast((line) => line.includes("closed"))).why, "too_long");
+
+  const { held: usual } = await login({ service: "sundhed", keep: true }); // the longest is then 120
+  await new Promise((again) => setTimeout(again, 5_000));
+  assert.equal((await held(usual)).status, 200);
+  for (const wrong of [{ longest_minutes: 0 }, { longest_minutes: 481 }, { longest_minutes: 1.5 }, { longest_minutes: "60" }, { longest_minutes: 60, keep: false }]) {
+    assert.equal((await json(`${mitid}/login`, "POST", { service: "sundhed", keep: true, ...wrong })).status, 400, JSON.stringify(wrong));
+  }
+});
+
 test("a site that hangs does not stop the next question", async () => {
   const { login, front, json } = await start({ holds: { readMs: 3_000, waitMs: 4_000 } });
   const { held: id } = await login({ service: "sundhed", keep: true });
@@ -285,7 +305,7 @@ test("a login that nobody uses is logged off, and one that is used is not", asyn
 });
 
 test("a login is not kept for ever, and a new one takes its place", async () => {
-  const { login, held } = await start({ holds: { mostMs: 6_000 } });
+  const { login, held } = await start({ holds: { minuteMs: 50 } });
   const one = await login({ service: "sundhed", keep: true });
   const two = await login({ service: "sundhed", keep: true });
   assert.deepEqual([one.ok, one.reason, two.ok, two.reason], [true, null, true, null]);

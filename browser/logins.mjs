@@ -10,7 +10,8 @@ import { fields, given as asked, read, READS, STAYS } from "./reads.mjs";
 import { loggedIn, logOff, until } from "./site.mjs";
 
 const IDLE_MS = 180_000; // nobody uses it. Shorter than the app stays on without calls
-const MOST_MS = 7_200_000; // however much it is used. The server logs off long before, and this is for when it has a bug
+const LONGEST = 120; // minutes, however much it is used, when the one who logs in does not tell
+const LONGEST_MAX = 480; // minutes that can be told
 const STAY_MS = 240_000; // so often the site is asked for something, or it logs off by itself
 const READ_MS = 60_000; // one read in all. The front gives up after 90
 const STAY_MAX_MS = 15_000; // a person can wait behind it
@@ -20,13 +21,14 @@ const MOST = 5_000_000; // characters in a login
 const host = (value) => typeof value === "string" && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(value);
 const text = (value) => typeof value === "string" && value !== "";
 
-/** `check`, `logOff` and `stop` can be left out. */
-function valid({ allowed, address, state, session, check, logOff: path, stop }) {
+/** `check`, `logOff`, `stop` and `longest_minutes` can be left out. */
+function valid({ allowed, address, state, session, check, logOff: path, stop, longest_minutes: longest = LONGEST }) {
   if (!Array.isArray(allowed) || !allowed.length || !allowed.every(host)) return false;
   const https = (value) => typeof value === "string" && URL.canParse(value) && new URL(value).protocol === "https:";
   const inside = (value) => https(value) && within(new URL(value).hostname, allowed);
   return inside(address) && Array.isArray(state?.cookies) && Array.isArray(state.origins) &&
     session !== null && typeof session === "object" &&
+    Number.isInteger(longest) && longest >= 1 && longest <= LONGEST_MAX &&
     (check === undefined || (typeof check?.path === "string" && check.path.startsWith("/") && text(check.field))) &&
     (path === undefined || (typeof path === "string" && /^(\/[\w.-]+)+$/.test(path))) &&
     (stop === undefined || (https(stop) && !inside(stop))); // prettier-ignore
@@ -46,7 +48,7 @@ async function restore(page, address, session) {
 /** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
 const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];
 
-export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, mostMs = MOST_MS, stayMs = STAY_MS, readMs = READ_MS, waitMs = WAIT_MS, stays = STAYS, launch = {}, context = {} }) {
+export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDLE_MS, minuteMs = 60_000, stayMs = STAY_MS, readMs = READ_MS, waitMs = WAIT_MS, stays = STAYS, launch = {}, context = {} }) {
   const core = createRequire(import.meta.url);
   const { tools } = core("playwright-core/lib/coreBundle");
   const { StreamableHTTPServerTransport } = core("playwright-core/lib/utilsBundle");
@@ -113,7 +115,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
     const login = now;
     if (!login) return;
     const time = Date.now();
-    if (time - login.began > mostMs) next(() => close(login, "too_long"));
+    if (time - login.began > (login.given.longest_minutes ?? LONGEST) * minuteMs) next(() => close(login, "too_long"));
     else if (!login.busy && time - login.used > idleMs) next(() => close(login, "idle"));
     else if (!login.busy && time - login.touched > stayMs) {
       const stay = stays.find(({ host }) => within(host, login.given.allowed));
