@@ -83,14 +83,15 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     const { status, text: body } = await web.ask(method, address, { json, headers: page });
     last.status = status;
     const answer = parsed(body);
+    if (answer?.errorCode !== undefined) report.refused = true; // whatever else it says, it is for MitID to decide
     if (status >= 400) report.errors = [...(report.errors ?? []), errorOf({ answer: { errors: [answer ?? {}] } }, Object.values(credentials))];
     return { status, answer };
   }
   const refused = ({ status, answer }, what) => {
-    if (status >= 500) return new Stop("no_page");
     if (status === 403 && !answer) return new Stop("program_refused", what); // from what stands in front of MitID
     const code = answer && errorOf({ answer: { errors: [answer] } }, Object.values(credentials)).code;
-    return LOCKED_CODE.test(code ?? "") ? new Stop("locked") : unfamiliar(code, what);
+    if (LOCKED_CODE.test(code ?? "")) return new Stop("locked");
+    return status >= 500 ? new Stop("no_page") : unfamiliar(code, what);
   };
 
   /** What the person must do next, and why the last thing was refused, if it was. */
@@ -101,7 +102,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     const found = program({ session, answer }, Object.values(credentials));
     if (found) report.programs = { ...report.programs, ...found };
     const error = errorOf({ answer }, Object.values(credentials));
-    if (error) report.errors = [...(report.errors ?? []), error];
+    if (error) Object.assign(report, { refused: true, errors: [...(report.errors ?? []), error] });
     if (answer.flowCancelled) throw new Stop("ended_by_mitid");
     if (answer.terms) {
       report.terms = true;
@@ -187,6 +188,7 @@ async function steps({ web, service, credentials, askForCode, tries, signal, wai
     if (now.nextAuthenticator?.authenticatorType !== "TOKEN") now = await next(session, CODE_DISPLAY);
   };
   await choose();
+  if (now.refused) throw unfamiliar(now.refused, "code display refused");
   if (now.nextAuthenticator?.authenticatorType !== "TOKEN") throw changed("code display");
 
   let why = null;

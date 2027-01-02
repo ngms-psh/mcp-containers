@@ -104,8 +104,9 @@ export const methods = (always) => ({
 });
 
 /** With the way `auto`, a login without a browser can go on with one, once, and only before the person is asked for a code: when a site did
- *  not answer, or answered in a way that we don't know. Never when it refused, because that is not for us to get around. */
-const goesOn = ({ reason, saw }) => ["no_page", "changed"].includes(reason) && ![401, 403, 429].includes(saw?.status);
+ *  not answer, or answered in a way that we don't know. Never when MitID gave an error of its own (`refused`), or a site
+ *  said no, because that is not for us to get around. */
+const goesOn = ({ reason, refused, saw }) => !refused && ["no_page", "changed"].includes(reason) && ![401, 403, 429].includes(saw?.status);
 
 /** `run` has the ways to log in by their names, each with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
  *  for each service with `app`, what takes its one-time code. */
@@ -122,7 +123,7 @@ export function createServer({ may, run, credentials, check, browser, finish = {
 
   function begin(name, method, keep, more, correlation) {
     now?.stop.abort();
-    const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now() };
+    const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now(), began: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
     const askForCode = (attempt, last) => {
       Object.assign(login, { state: "code", attempt, last });
@@ -165,7 +166,8 @@ export function createServer({ may, run, credentials, check, browser, finish = {
         result = found ? await logInWith(used) : { ok: false, reason: "no_login" };
         if (method === AUTO && !result.ok && !asked && !signal.aborted && goesOn(result)) {
           const { ok, ...first } = result;
-          result = { ...(await logInWith("browser")), switched: first }; // the log tells why
+          const seconds = Math.round((Date.now() - login.began) / 100) / 10;
+          result = { ...(await logInWith("browser")), switched: { ...first, seconds } }; // the log tells why
         }
       } catch {
         result = { ok: false, reason: "failed", step: "login" };

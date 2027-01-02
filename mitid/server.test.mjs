@@ -378,6 +378,8 @@ test("a login that may use both goes on with the browser once, before the code",
     [{ reason: "no_page" }, "browser"],
     [{ reason: "changed", unexpected: "form", saw: { status: 200 } }, "browser"],
     ...["program_refused", "locked", "wrong_user", "wrong_address", "terms", "unknown_error", "no_code_display", "ended_by_mitid", "no_network", "failed"].map((reason) => [{ reason }, "http"]),
+    [{ reason: "changed", refused: true, saw: { status: 200 } }, "http"],
+    [{ reason: "no_page", refused: true, saw: { status: 503 } }, "http"],
     ...[401, 403, 429].map((status) => [{ reason: "changed", saw: { status } }, "http"]),
   ];
   for (const [why, used] of cases) {
@@ -397,6 +399,7 @@ test("a login that may use both goes on with the browser once, before the code",
     assert.deepEqual([done.method, done.ok, logged.method, logged.auto, log.length], [used, used === "browser", used, true, 1], JSON.stringify(why));
     assert.deepEqual(ran, used === "browser" ? ["http", "browser"] : ["http"]);
     assert.equal(logged.switched?.reason, used === "browser" ? why.reason : undefined);
+    assert.equal(typeof logged.switched?.seconds, used === "browser" ? "number" : "undefined");
   }
 });
 
