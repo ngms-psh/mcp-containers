@@ -51,6 +51,10 @@ const PASSWORD = 'input[type="password"]';
 const BOX = ".mitid-notification__content";
 const RETRY = "#mitid-retry-button"; // what MitID shows after an error when one may try again. There is no field until it is pressed
 
+// NemLog-in asks who somebody logs in as, when they also can for a company. Seen by other projects, at /loginoption.
+const IDENTITY = "a[data-loginoptions]";
+const COMPANY = /\bcvr\b|(?<!\d)\d{8}(?!\d)|(?<![\p{L}\d])(aps|ivs|a\/s|i\/s|k\/s|p\/s|[af]\.?m\.?b\.?a|s\.?m\.?b\.?a|holding)(?![\p{L}\d])/iu;
+
 const AGREE = "#mitid-accept-terms-check"; // the box before the button
 const ACCEPT = "#mitid-accept-terms-button";
 const TERMS = Symbol("new terms");
@@ -168,9 +172,30 @@ export function program({ session, answer }, secrets) {
 }
 
 /**
+ * Which of the identities at NemLog-in is the person's own, or -1 when that is not certain. `shape` is for the log: what
+ * kinds there were, and the names that NemLog-in has for what is in them, but never what they say.
+ */
+export function ownIdentity(found) {
+  const shape = found.map(({ text, options }) => {
+    let names = [];
+    try {
+      names = Object.keys(JSON.parse(options)).filter((name) => /^[A-Za-z]{1,30}$/.test(name)).slice(0, 12);
+    } catch {
+      // the log then has no names
+    }
+    return { private: /\bprivat(person)?\b/i.test(text), company: COMPANY.test(text), names };
+  });
+  const same = (a, b) => a.text === b.text && a.options === b.options; // the same one can be there twice
+  const people = shape.flatMap(({ company }, i) => (company || found.findIndex((one) => same(one, found[i])) < i ? [] : [i]));
+  const said = people.filter((i) => shape[i].private);
+  const own = said.length ? said : people;
+  return { shape, own: own.length === 1 ? own[0] : -1 };
+}
+
+/**
  * What was on the page when the login stopped, for the log. Headings and buttons are only from before anything was typed,
  * because a later page can have the person's name. After that, a page only gives the names of its parts and the
- * types of its fields, which are the same for everyone. Of the address it is the host and the path, without what can be an ID, and after something
+ * types of its fields, and the IDs of its buttons, which are the same for everyone. Of the address it is the host and the path, without what can be an ID, and after something
  * was typed only the parts that were also there before, in `known`.
  */
 async function seen(page, { url, typed, known, secrets }) {
@@ -183,8 +208,9 @@ async function seen(page, { url, typed, known, secrets }) {
   if (!typed) return { host: hostname, path, headings: await said("heading"), buttons: await said("button") };
   const each = async (selector, tell) => (await Promise.all(page.frames().map((frame) => frame.locator(selector).evaluateAll(tell).catch(() => [])))).flat(); // prettier-ignore
   const classes = await each('[class*="mitid-"]:visible', (all) => all.flatMap((one) => [...one.classList]));
+  const buttons = await each("button:visible, input[type=submit]:visible, a[role=button]:visible", (all) => all.map((one) => one.id));
   const fields = await each("input:visible", (all) => all.map((one) => `${one.type}${self === top ? "" : " in a frame"}`));
-  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), fields: fields.slice(0, 12) };
+  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), buttons: clean(buttons.filter((id) => /^[a-z][A-Za-z_-]{1,45}$/.test(id)), 12), fields: fields.slice(0, 12) };
 }
 
 async function steps({ page, service, credentials, askForCode, askForTerms, accepted, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
@@ -208,10 +234,16 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
       going = request.url();
       if (service.app && going.split("?")[0] === service.app) ended = new URL(going);
       report.host = new URL(going).hostname; // never the rest of the address
+      if (isHttps(going)) report.hosts = [...new Set([...(report.hosts ?? []), report.host])];
       if (typed) return;
       if (service.way && !(going.startsWith("https:") && way.includes(report.host))) strayed ||= going;
       for (const part of new URL(going).pathname.split("/")) known.add(part);
     }
+  });
+  // A page may need something from an address that the gate does not let it have.
+  page.on("requestfailed", (request) => {
+    const url = new URL(request.url());
+    if (isHttps(url.href) && !within(url.hostname, service.allowed)) report.blocked = [...new Set([...(report.blocked ?? []), url.hostname])].slice(0, 12);
   });
   let lastError = null; // from MitID, about what was typed last
   let terms = null; // MitID shows them in place of the next step
@@ -243,10 +275,10 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
   const refused = () => Boolean(strayed) || (failed() && !within(new URL(going).hostname, service.allowed));
   onPage(async () => {
     const wrongWay = refused() || report.step === "start";
-    const after = ["home", "hand_over", "off"].includes(report.step);
+    const after = ["home", "hand_over", "off"].includes(report.step) || (["password", "identity"].includes(report.step) && !onMitid());
     const host = wrongWay ? (typed ? service.allowed : way) : after ? (service.app ?? service.home ?? service.allowed) : service.mitid;
     const url = strayed || (failed() ? going : page.url());
-    return { expected: { host, name: service.name }, saw: await seen(page, { url, typed, known, secrets: Object.values(credentials) }) };
+    return { expected: { host, name: service.name }, saw: { ...(await seen(page, { url, typed, known, secrets: Object.values(credentials) })), status: answered.status } };
   });
   /** For what MitID itself does. */
   const wanted = async (look, ms) => {
@@ -395,6 +427,21 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
     return true;
   }
 
+  let chosen = 0;
+  /** The person logs in as themselves, and never as a company. */
+  async function chooseIdentity() {
+    if (Date.now() - chosen < 3 * againMs || !onMitid()) return; // it sends a form, so not twice by mistake
+    if (await page.evaluate(() => document.readyState !== "complete").catch(() => true)) return; // all of them must be there
+    const all = page.locator(`${IDENTITY}:visible`);
+    const found = await all.evaluateAll((each) => each.map((one) => ({ text: one.innerText, options: one.dataset.loginoptions }))).catch(() => []);
+    if (!found.length) return;
+    const { shape, own } = ownIdentity(found);
+    Object.assign(report, { step: "identity", identities: shape });
+    if (own < 0) throw new Stop("changed", "identity");
+    await all.nth(own).click({ timeout: 2_000 }).catch(() => {});
+    chosen = Date.now(); // when it is still there after a while, the page was not ready for it
+  }
+
   /** Why MitID wants the code again. An old message can still be there just after a new code. */
   function codeRefused(before) {
     const sent = Date.now();
@@ -458,7 +505,7 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
       report.step = "password";
       await enter(await passwordField(await text()), credentials.password, /godkend|fortsæt/i);
       next = await wait(
-        [again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }],
+        [again, async (said) => WRONG.test(said) && (await passwordField(said)) && { again: "wrong_password" }, chooseIdentity],
         () => atHome() && {},
       );
     }

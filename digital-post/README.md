@@ -5,7 +5,7 @@ Reads a person's mail in [Digital Post](https://www.digitalpost.dk) and [e-Boks]
 - **There is no official way in for a person's own program.** It logs in as the official e-Boks app does, so Digital Post or e-Boks can close it at any time. It has not been tried with the real services yet.
 - **One login opens both.** The person logs in with MitID once, and after that the login is renewed when it is used. How long it can be renewed is not known.
 - **The key vault has what opens the mail**: the login, and the key of the device that e-Boks knows us as. Access tokens are only in memory. The password for mobile access to e-Boks is purged as soon as it has been used.
-- **Mail is never saved.** Mailboxes and folders are kept in memory for a minute. The log has the name of the call, how it went and how long it took.
+- **Mail is never saved.** Mailboxes and folders are kept in memory for a minute. The log has the name of the call, how it went and how long it took. After a login it also has whether each of them lets us in, as the number of mailboxes.
 - **Only the person's own mail.** Mailboxes of companies are left out. If another person has shared theirs in Digital Post, we can't tell whose is whose, and nothing is shown.
 - **It checks who calls.** [`access.mjs`](../browser/access.mjs) checks the token from Entra ID, and `CALLERS` has a list for each identity. Entra ID in front of the app must check it too, so one mistake is not enough to get in.
 

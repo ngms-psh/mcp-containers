@@ -12,6 +12,7 @@ import { Refused } from "./refused.mjs";
 import { keyVault } from "./vault.mjs";
 
 const MOST = 10_000; // characters in a call
+const LOOK_MS = 10_000; // at most, for the first look after a login, because somebody waits on the phone
 const KEPT = 60; // seconds that mailboxes and folders are used again
 
 /** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
@@ -103,7 +104,9 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
       { state: z.string().min(1).max(200), code: z.string().min(1).max(4_000) },
       async (input, notes) => {
         await login.finish(input);
-        return register(notes);
+        const answer = await register(notes);
+        await firstLook(notes);
+        return answer;
       },
     ],
     disconnect: [
@@ -124,6 +127,25 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
     } catch (error) {
       return { ok: true, e_boks_registered: Boolean((await login.device())?.activated), e_boks_error: noted("e-boks", error, notes) };
     }
+  }
+
+  /** Whether each of them lets us in with the new login. Only for the log, and the login has worked whatever it finds. */
+  async function firstLook(notes) {
+    const one = async (name) => {
+      if (notes[name]) return; // it has already said why not
+      try {
+        const count = (await sources[name].mailboxes()).length;
+        notes[name] ??= `${count} mailboxes`;
+      } catch (error) {
+        if (!notes[name]) noted(name, error, notes);
+      }
+    };
+    let timer;
+    const late = new Promise((done) => (timer = setTimeout(done, LOOK_MS, true)));
+    if (await Promise.race([Promise.all(Object.keys(sources).map(one)).then(() => false), late])) {
+      for (const name of Object.keys(sources)) notes[name] ??= "no answer yet";
+    }
+    clearTimeout(timer);
   }
 
   async function answer(name, request, notes) {
@@ -148,7 +170,7 @@ export function createServer({ may, store, secrets, fetch = globalThis.fetch, ti
     if (allowed !== 200) return send(allowed);
     if (request.method !== "POST" || !Object.hasOwn(calls, name)) return send(404);
     const began = now();
-    const notes = {}; // why a source failed, for the log
+    const notes = {}; // why a source failed, or how the first look went, for the log
     let status = 200, data, cause; // prettier-ignore
     try {
       data = await answer(name, request, notes);

@@ -225,6 +225,19 @@ test("a code from the login works once, and only for the login that is going on"
   assert.deepEqual(answers.map((one) => one.data.error).sort(), ["unknown_login", undefined]);
 });
 
+test("after a login the log has whether each of them lets us in, and how many mailboxes", async () => {
+  const { log } = await start();
+  const [line] = log.map((one) => JSON.parse(one)).filter(({ call }) => call === "finish_login");
+  assert.deepEqual(line.sources, { "digital-post": "1 mailboxes", "e-boks": "1 mailboxes" });
+});
+
+test("a login has worked also when the first look at the mail fails", async () => {
+  const { post, log, logIn } = await start({ connected: false });
+  post.replies[MAILBOXES] = [403, {}];
+  assert.deepEqual((await logIn()).data, { ok: true, e_boks_registered: false, e_boks_error: "not_set_up" });
+  assert.deepEqual(JSON.parse(log.at(-1)).sources, { "digital-post": "service_unavailable: mailboxes answered 403", "e-boks": "not_set_up" });
+});
+
 test("a login must be finished within a quarter of an hour", async () => {
   const { call, post, clock } = await start({ connected: false });
   const sent = post.mitId((await call("start_login")).data.url);
@@ -233,9 +246,14 @@ test("a login must be finished within a quarter of an hour", async () => {
 });
 
 test("a code that Digital Post refuses, and a login that is still going when it is down", async () => {
-  const { call, post } = await start({ connected: false });
+  const { call, post, log } = await start({ connected: false });
   const begin = async () => post.mitId((await call("start_login")).data.url);
   assert.deepEqual((await call("finish_login", { ...(await begin()), code: "wrong" })).data, { error: "login_failed" });
+  for (const [said, cause] of [[{ error: "invalid_client" }, "login answered 400 invalid_client"], [{}, "login answered 400"], [{ error: "Example Person" }, "login answered 400"]]) {
+    post.replies[TOKEN] = [400, said];
+    await call("finish_login", await begin());
+    assert.equal(JSON.parse(log.at(-1)).cause, cause);
+  }
   post.replies[TOKEN] = [503, {}];
   assert.deepEqual((await call("finish_login", await begin())).data, { error: "service_unavailable" });
 });
