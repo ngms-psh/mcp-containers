@@ -38,6 +38,7 @@ It answers on port 8080, and at `/health`, which needs no token. `/check` needs 
 | --- | --- |
 | `POST /login` | `{"service": "sundhed"}`. Gives an `id`, and stops the login that was going on. `429` after 3 in a minute or 30 in an hour, and `423` for ten minutes after two refused codes in a row, also when they were in different logins, because three lock the MitID for a while. The counts are in memory, so they start over with the container |
 | ...with `"method": "http"` | Logs in without a browser. Only for a service with `http` in `services.mjs`, and not with `keep`. `browser` if not set. The log has the `method` |
+| ...with `"method": "auto"` | The same, but it goes on with a browser, once, when a site did not answer or answered in a way that we do not know. Only before the person is asked for a code, and never when the site refused. It counts as one login. `method` in the answer and the log is the one that was used, and `switched` in the log tells why |
 | ...with `"keep": true` | Hands the open login over instead of logging off. `stop` is an address, outside the site's own, where the site sends the person when all is done. The browser stops there and tells the address. Not for e-Boks |
 | ...with `start` | Another first address, for a site that gives a new one each time. Its host must be in `starts` in `services.mjs`, and a site without an address of its own can't do without it |
 | `GET /login/{id}` | How it goes. The login stops when nobody has asked for a minute |

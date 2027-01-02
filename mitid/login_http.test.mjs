@@ -102,6 +102,25 @@ test("it tells whose site it was, MitID's own code, and when the program is refu
   assert.deepEqual([service.reason, service.site], ["no_page", "service"]);
 });
 
+test("an error of MitID's own is told apart from an answer that is not as it should be", async () => {
+  const later = (answer) => {
+    let calls = 0; // the code display is chosen in the second
+    return Object.defineProperty({}, "next", { enumerable: true, get: () => (++calls < 2 ? {} : answer) });
+  };
+  for (const [next, reason, refused, second] of [
+    [{ errors: [{ errorCode: "something.new" }] }, "unknown_error", true],
+    [{ errors: [{ errorCode: "core.psd2.error" }] }, "changed", true],
+    [{ errors: [{}] }, "changed", true],
+    [{ errors: [{ errorCode: "something.new" }] }, "unknown_error", true, true],
+    [{ nextAuthenticator: { authenticatorType: "NEW" } }, "changed", undefined],
+  ]) {
+    site.close();
+    site = Object.defineProperties(await fakeSite(), Object.getOwnPropertyDescriptors(second ? later(next) : { next }));
+    const result = await login();
+    assert.deepEqual([result.reason, result.refused, result.asked], [reason, refused, []], JSON.stringify({ next, second }));
+  }
+});
+
 test("a redirect to another address stops the login, before and after something is typed", async () => {
   site.pages["login.nemlog-in.dk/"] = () => ({ to: "https://other.sundhed.dk/login" });
   const before = await login();
