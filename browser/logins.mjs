@@ -150,6 +150,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
   async function readNow(login, name, recipe, asked, most) {
     const began = Date.now();
     let step = "new_page";
+    const times = {}; // ms until each step was begun, so the log shows where the time goes
     let found = { error: "failed" };
     let late;
     const reader = (login.reader ??= { page: null, known: new Map() });
@@ -158,7 +159,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
         reader.page = await login.pages.newPage();
         await restore(reader.page, login.given.address, login.given.session); // a new tab has none of it
       }
-      const answer = await read(reader.page, recipe, asked, reader.known, waitMs, (now) => (step = now));
+      const answer = await read(reader.page, recipe, asked, reader.known, waitMs, (now) => ((step = now), (times[now] = Date.now() - began)));
       const off = answer.error && login.given.check && (await loggedIn(reader.page, login.given.check)) === false;
       return off ? { ...answer, error: "logged_off" } : answer;
     };
@@ -175,7 +176,7 @@ export function createLogins({ chromium, tunnel, log = console.log, idleMs = IDL
       login.touched = Date.now();
     }
     const { data, ...rest } = found;
-    log(JSON.stringify({ read: name, ...rest, ...(found.error && { step }), items: Array.isArray(data) ? data.length : undefined, fields: fields(data), ms: Date.now() - began, correlation_id: login.correlation }));
+    log(JSON.stringify({ read: name, ...rest, ...(found.error && { step }), items: Array.isArray(data) ? data.length : undefined, fields: fields(data), ms: Date.now() - began, times, correlation_id: login.correlation }));
     return found;
   }
 

@@ -101,6 +101,16 @@ test("new keys are found, but unknown ones don't ask Entra ID all the time", asy
   assert.equal(asked.length, 2);
 });
 
+test("the keys are fetched while the program starts, and again if that failed", async () => {
+  down = true;
+  const may = door();
+  for (let i = 0; i < 200 && !asked.length; i++) await new Promise((again) => setTimeout(again, 5));
+  down = false;
+  assert.equal(await asks(may, token()), 200);
+  assert.equal(await asks(may, token()), 200);
+  assert.equal(asked.length, 2);
+});
+
 test("nobody gets in when the keys can't be read, or nothing is set", async () => {
   down = true;
   await assert.rejects(asks(door(), token()));

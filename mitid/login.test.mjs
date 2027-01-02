@@ -50,7 +50,8 @@ test("user ID, code, password, and logged off again", async () => {
   assert.deepEqual(site.typed, [[MITID, "user", USER], [MITID, "code", CODE], [MITID, "password", PASSWORD]]);
   assert.deepEqual(result.asked, [[1, null, 1]]); // not before the user ID was accepted
   assert.equal(site.session, false);
-  assert.ok(result.times.ready <= result.times.loggedIn);
+  const { browser, network, page, ready, loggedIn } = result.times; // so the log shows where the time goes
+  assert.deepEqual([browser, network, page, ready, loggedIn].sort((a, b) => a - b).slice(2), [page, ready, loggedIn]);
 });
 
 test("the button before MitID is pressed again when the page was not ready for it", async () => {
@@ -403,7 +404,11 @@ test("MitID is locked", async () => {
 
 test("the home network is down", async () => {
   site.up = false;
-  assert.equal((await login([], { waitMs: 500 })).reason, "no_network");
+  // The browser starts while the tunnel does, and is closed again when there is no network.
+  let opened;
+  const watched = { launch: async (options) => (opened = await chromium.launch(options)) };
+  assert.equal((await login([], { waitMs: 500, chromium: watched })).reason, "no_network");
+  assert.equal(opened.isConnected(), false);
   assert.deepEqual(site.asked, []);
 });
 
