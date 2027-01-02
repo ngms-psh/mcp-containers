@@ -11,7 +11,7 @@ import { VaultError } from "./vault.mjs";
 const LOGIN = "digital-post";
 const PASSWORD = "e-boks-password";
 const SKEW = 120_000; // ms. An access token is renewed this long before it ends
-const PENDING = 15 * 60_000; // ms to log in with MitID
+const PENDING = 60 * 60_000; // ms to log in with MitID: two codes and new terms, each up to 10 minutes, see ANSWER_MAX in ../mitid/server.mjs
 const REFUSALS = 3; // in a row, without any reason, before the login counts as lost
 
 const CODE = /^[a-z_]{1,40}$/; // why it was refused, as OAuth names it. Everything else can be private

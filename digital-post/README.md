@@ -32,7 +32,7 @@ Each call is a `POST` to port 8080 with JSON. `/health` needs no token. `source`
 | `/connection_status` | `{}`. How it is connected, without a name or any mail |
 | `/save_password` | `{"password": "..."}`, for mobile access to e-Boks. It is used at once when there is a login, and otherwise right after it. Also needed if the person removed the device at e-Boks. A wrong one does not harm a device that works |
 | `/start_login` | `{}`. Gives the `url` where the person logs in with MitID. It ends at `eboksdk://ngdpoidc/callback`, which a browser can't open |
-| `/finish_login` | `{"state": "...", "code": "..."}`, from that last address. It works once, for the last login that was started, within 15 minutes. `e_boks_error` says why e-Boks is not ready, but Digital Post is |
+| `/finish_login` | `{"state": "...", "code": "..."}`, from that last address. It works once, for the last login that was started, within an hour. `e_boks_error` says why e-Boks is not ready, but Digital Post is |
 | `/disconnect` | `{}`. Forgets the login, the device and the password. The device is still in the list at e-Boks, where the person can remove it |
 
 An answer with `sources` has one for each. When one of them fails, it has an `error`, and the others still answer. When all of a call goes wrong, the answer is `{"error": "..."}`. `401`, `403` and an unknown call have no body:

@@ -11,9 +11,11 @@ import { logInByHttp } from "./login_http.mjs";
 import { SERVICES } from "./services.mjs";
 import { documents } from "./terms.mjs";
 
-const CODE_MS = 180_000; // to find the code display and type the code
+const ANSWER = 3; // minutes to type the code or answer about new terms, when the caller does not tell or it is not 1 to ANSWER_MAX
+const ANSWER_MAX = 10; // minutes that can be told
 const ALONE_MS = 60_000; // nobody asks how it goes any more
 const KEEP_MS = 300_000; // the result
+const LONGEST_MAX = 480; // minutes that a login can stay open, the same as in ../browser/logins.mjs
 const LIMITS = [[3, 60_000], [30, 3_600_000]]; // logins begun, in case a caller goes in circles
 const REFUSED_MS = 600_000; // no login after CODE_TRIES refused codes in a row, because three lock the person's MitID for a while
 const REFUSED = ["wrong_code", "expired_code"];
@@ -111,7 +113,7 @@ const goesOn = ({ reason, refused, terms, saw }) => !refused && !terms && ["no_p
 
 /** `run` has the ways to log in by their names, each with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
  *  for each service with `app`, what takes its one-time code. */
-export function createServer({ may, run, credentials, check, browser, readTerms = async () => ({ missing: "no way to get it" }), finish = {}, services = SERVICES, log = console.log, codeMs = CODE_MS, aloneMs = ALONE_MS, clock = Date.now }) {
+export function createServer({ may, run, credentials, check, browser, readTerms = async () => ({ missing: "no way to get it" }), finish = {}, services = SERVICES, log = console.log, minuteMs = 60_000, aloneMs = ALONE_MS, clock = Date.now }) {
   let now = null; // the login that runs, or the last one
   let begun = []; // when the logins of the last hour began
   let refused = 0; // codes in a row, also from one login to the next
@@ -122,16 +124,17 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
     refusedAt = clock();
   }
 
-  function begin(name, method, keep, terms, more, correlation) {
+  function begin(name, method, keep, terms, minutes, more, correlation) {
     now?.stop.abort();
     const login = { id: randomUUID(), correlation, state: "starting", attempt: 0, accepted: 0, tries: Math.max(1, CODE_TRIES - refused), last: null, stop: new AbortController(), asked: Date.now(), began: Date.now() };
     const alone = setInterval(() => Date.now() - login.asked > aloneMs && login.stop.abort(), 1_000);
+    const answerMs = minutes * minuteMs;
     const askForCode = (attempt, last) => {
       Object.assign(login, { state: "code", attempt, last });
       if (REFUSED.includes(last)) count(1);
       login.typed = false;
       return new Promise((resolve) => {
-        const timer = setTimeout(() => login.give(null), codeMs);
+        const timer = setTimeout(() => login.give(null), answerMs);
         login.give = (code) => {
           clearTimeout(timer);
           login.give = null;
@@ -145,7 +148,7 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
     const askForTerms = (given) => {
       Object.assign(login, { state: "terms", terms: given });
       return new Promise((resolve) => {
-        const timer = setTimeout(() => login.decide(null), codeMs);
+        const timer = setTimeout(() => login.decide(null), answerMs);
         login.moreTime = () => timer.refresh(); // longer, for somebody who asks what the terms say
         login.decide = (yes) => {
           clearTimeout(timer);
@@ -175,7 +178,8 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
           return signal.aborted ? null : askForTerms(given);
         };
         const handOver = async (open) => {
-          if (!(await ready) || signal.aborted) return null;
+          // Once more, because that app can have gone to sleep while the person found the code.
+          if (!(await ready) || signal.aborted || !(await browser.ready(correlation)) || signal.aborted) return null;
           const id = await browser.give(open, correlation);
           if (id && signal.aborted) await browser.drop(correlation);
           return signal.aborted ? null : id;
@@ -218,7 +222,7 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
     if (method === "GET" && root === "health" && id === undefined) return [200, { ok: true }];
     if (root !== "login" || more.length) return [404];
     if (method === "POST" && id === undefined) {
-      const { service, method: way = "browser", keep = false, terms = false, start, stop } = await body(request);
+      const { service, method: way = "browser", keep = false, terms = false, start, stop, longest_minutes: longest, answer_minutes: answer } = await body(request);
       if (!Object.hasOwn(services, service ?? "")) return [400];
       if (typeof way !== "string" || !(way === AUTO || Object.hasOwn(run, way))) return [400];
       if (way !== "browser" && (!services[service].http || keep)) return [400];
@@ -228,12 +232,14 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
       if (typeof terms !== "boolean") return [400];
       if (typeof keep !== "boolean" || (keep && !browser)) return [400];
       if (stop !== undefined && (!keep || !isHttps(stop) || isIn(stop, services[service].allowed))) return [400];
+      if (longest !== undefined && !(keep && Number.isInteger(longest) && longest >= 1 && longest <= LONGEST_MAX)) return [400];
+      const minutes = Number.isInteger(answer) && answer >= 1 && answer <= ANSWER_MAX ? answer : ANSWER;
       if (refused >= CODE_TRIES && clock() - refusedAt < REFUSED_MS) return [423];
       const since = (ms) => begun.filter((time) => clock() - time < ms);
       if (LIMITS.some(([most, ms]) => since(ms).length >= most)) return [429];
       begun = since(LIMITS.at(-1)[1]);
       begun.push(clock());
-      now = begin(service, way, keep, terms, { ...(start && { start }), ...(stop && { stop }) }, correlationId(request));
+      now = begin(service, way, keep, terms, minutes, { ...(start && { start }), ...(stop && { stop }), ...(longest && { longest }) }, correlationId(request));
       return [202, shown(now)];
     }
     const login = now;

@@ -538,12 +538,13 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
 }
 
 /** All that makes the page logged in, for a browser that has nothing. */
-async function everything(page, { allowed, check, logOff, stop }) {
+async function everything(page, { allowed, check, logOff, stop, longest }) {
   return {
     allowed,
     check,
     logOff,
     stop,
+    longest_minutes: longest,
     address: page.url(),
     state: await page.context().storageState({ indexedDB: true }),
     session: await page.evaluate(() => ({ ...sessionStorage })),
