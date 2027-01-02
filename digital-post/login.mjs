@@ -14,6 +14,8 @@ const SKEW = 120_000; // ms. An access token is renewed this long before it ends
 const PENDING = 15 * 60_000; // ms to log in with MitID
 const REFUSALS = 3; // in a row, without any reason, before the login counts as lost
 
+const CODE = /^[a-z_]{1,40}$/; // why it was refused, as OAuth names it. Everything else can be private
+
 const random = () => randomBytes(32).toString("base64url");
 const tokens = z.object({
   access_token: z.string().min(1),
@@ -167,7 +169,8 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
       });
       const answer = await http.send(codeRequest(code, pending.verifier, secrets), "login");
       if (answer.status >= 400 && answer.status < 500 && answer.status !== 429) {
-        throw new Refused(409, "login_failed", `login answered ${answer.status}`);
+        const said = await parsed(answer, "login", (json) => json.error).catch(() => undefined);
+        throw new Refused(409, "login_failed", `login answered ${answer.status}${CODE.test(said) ? ` ${said}` : ""}`);
       }
       if (!answer.ok) throw failed(answer, "login");
       const found = await parsed(answer, "login", tokens.parse);

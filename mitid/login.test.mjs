@@ -238,11 +238,11 @@ test("after something was typed, the log has nothing that a page says, and no ne
   const name = "<h1 class=mitid-core-new>Hej Example Person</h1><button>Example Person</button>";
   site.pages["www.sundhed.dk/borger/min-side/"] = () => name;
   let { reason, saw, expected } = await login();
-  assert.deepEqual([reason, saw, expected.host], ["changed", { host: "www.sundhed.dk", path: "/.../.../", parts: ["mitid-core-new"], fields: [] }, "www.sundhed.dk"]);
+  assert.deepEqual([reason, saw, expected.host], ["changed", { host: "www.sundhed.dk", path: "/.../.../", parts: ["mitid-core-new"], buttons: [], fields: [], status: 200 }, "www.sundhed.dk"]);
   site.pages[`${MITID}/code`] = () => ({ to: `https://${MITID}/login/Example-Person` });
   site.pages[`${MITID}/login/Example-Person`] = () => name;
   ({ reason, saw } = await login());
-  assert.deepEqual([reason, saw], ["changed", { host: MITID, path: "/login/...", parts: ["mitid-core-new"], fields: [] }]);
+  assert.deepEqual([reason, saw], ["changed", { host: MITID, path: "/login/...", parts: ["mitid-core-new"], buttons: [], fields: [], status: 200 }]);
 });
 
 /** MitID's answer about what comes next, which its page asks for. The order and the names are those of the real one. */
@@ -462,9 +462,9 @@ test("no pictures, no recordings and no error texts", () => {
 });
 
 /** e-Boks, where the login ends at an address of its app. */
-async function post(pages = {}, finish) {
+async function post(pages = {}, finish, after = "https://gateway.digitalpost.dk/auth/callback") {
   site.service = "e-Boks";
-  site.after = "https://gateway.digitalpost.dk/auth/callback";
+  site.after = after;
   Object.assign(site.pages, pages);
   const given = [];
   const start = "https://gateway.digitalpost.dk/auth/oauth/authorize?state=s1";
@@ -514,6 +514,45 @@ test("a page after MitID that we do not know stops the login, also on the right 
   const { result, given } = await post({ "gateway.digitalpost.dk/auth/callback": () => "<h1>Vælg bruger</h1>" });
   assert.deepEqual([result.ok, result.reason, result.host], [false, "changed", "gateway.digitalpost.dk"]);
   assert.equal(given.length, 0);
+});
+
+/** Where NemLog-in asks who the person logs in as. The address is the same after the choice. */
+const identities = (...texts) => ({
+  "nemlog-in.mitid.dk/loginoption": ({ chosen }) =>
+    chosen === undefined
+      ? `<h1>Vælg</h1><form id=f method=post><input type=hidden name=chosen></form>${texts.map((text, i) => `<a class=list-link href="#" data-loginoptions='{"Cpr": "secret", "n": ${i}}' onclick="f.chosen.value = ${i}; f.submit()"><div class=list-link-text>${text}</div></a>`).join("<br>")}`
+      : { to: "https://gateway.digitalpost.dk/auth/callback" },
+});
+for (const [texts, chosen] of [
+  [["Example ApS CVR 12345678", "Log på som privatperson"], "1"],
+  [["Example Person", "Example ApS (12345678)", "Other ApS (87654321)"], "0"],
+  [["Example Person"], "0"],
+])
+  test(`the person logs in as themselves and not as a company, when asked: ${texts.join(", ")}`, async () => {
+    const { result, given } = await post(identities(...texts), undefined, "https://nemlog-in.mitid.dk/loginoption");
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(given.length, 1);
+    assert.deepEqual(site.typed.filter(([, name]) => name === "chosen").map(([, , value]) => value), [chosen]);
+    assert.deepEqual(result.identities[0].names, ["Cpr", "n"]);
+    assert.ok(!/Example|secret|1234/.test(JSON.stringify(result)));
+  });
+
+test("nobody is chosen when it is not certain which one is the person", async () => {
+  const { result, given } = await post(identities("Example One", "Example Two"), undefined, "https://nemlog-in.mitid.dk/loginoption");
+  assert.deepEqual([result.ok, result.reason, result.step, result.identities.length], [false, "changed", "identity", 2]);
+  assert.deepEqual([given, site.typed.filter(([, name]) => name === "chosen")], [[], []]);
+  assert.ok(!JSON.stringify(result).includes("Example"));
+});
+
+test("the log has the hosts that the login passed, also when it worked", async () => {
+  const { result } = await post();
+  assert.deepEqual(result.way, ["gateway.digitalpost.dk", "login.nemlog-in.dk", "nemlog-in.mitid.dk"]);
+});
+
+test("the log has the status and the button of a page after MitID that we do not know", async () => {
+  const { result } = await post({ "gateway.digitalpost.dk/auth/callback": () => ({ status: 404, html: "<button id=accept-terms>Example Person</button><button id=p1234>x</button>" }) });
+  assert.deepEqual([result.saw.status, result.saw.buttons], [404, ["accept-terms"]]);
+  assert.ok(!JSON.stringify(result).includes("Example"));
 });
 
 test("the one-time code is not taken before the person has logged in", async () => {

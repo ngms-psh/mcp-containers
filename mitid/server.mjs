@@ -18,7 +18,7 @@ const LIMITS = [[3, 60_000], [30, 3_600_000]]; // logins begun, in case a caller
 const REFUSED_MS = 600_000; // no login after CODE_TRIES refused codes in a row, because three lock the person's MitID for a while
 const REFUSED = ["wrong_code", "expired_code"];
 const AUTO = "auto"; // without a browser, which is the fallback
-const PAST_CODE = ["password", "home", "hand_over", "off"]; // steps that MitID only gets to with a right code
+const PAST_CODE = ["password", "identity", "home", "hand_over", "off"]; // steps that MitID only gets to with a right code
 
 /** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
 const correlationId = (request) => /^[a-z]{10}$/.exec(request.headers["x-correlation-id"])?.[0];

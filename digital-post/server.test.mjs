@@ -225,6 +225,19 @@ test("a code from the login works once, and only for the login that is going on"
   assert.deepEqual(answers.map((one) => one.data.error).sort(), ["unknown_login", undefined]);
 });
 
+test("after a login the log has whether each of them lets us in, and how many mailboxes", async () => {
+  const { log } = await start();
+  const [line] = log.map((one) => JSON.parse(one)).filter(({ call }) => call === "finish_login");
+  assert.deepEqual(line.sources, { "digital-post": "1 mailboxes", "e-boks": "1 mailboxes" });
+});
+
+test("a login has worked also when the first look at the mail fails", async () => {
+  const { post, log, logIn } = await start({ connected: false });
+  post.replies[MAILBOXES] = [403, {}];
+  assert.deepEqual((await logIn()).data, { ok: true, e_boks_registered: false, e_boks_error: "not_set_up" });
+  assert.deepEqual(JSON.parse(log.at(-1)).sources, { "digital-post": "service_unavailable: mailboxes answered 403", "e-boks": "not_set_up" });
+});
+
 test("a login must be finished within a quarter of an hour", async () => {
   const { call, post, clock } = await start({ connected: false });
   const sent = post.mitId((await call("start_login")).data.url);
