@@ -170,7 +170,7 @@ export function createLogin({ store, http, secrets, now = Date.now, retryMs = 20
       const answer = await http.send(codeRequest(code, pending.verifier, secrets), "login");
       if (answer.status >= 400 && answer.status < 500 && answer.status !== 429) {
         const said = await parsed(answer, "login", (json) => json.error).catch(() => undefined);
-        throw new Refused(409, "login_failed", `login answered ${answer.status}${CODE.test(said) ? ` ${said}` : ""}`);
+        throw new Refused(409, "login_failed", `login answered ${answer.status}${typeof said === "string" && CODE.test(said) ? ` ${said}` : ""}`);
       }
       if (!answer.ok) throw failed(answer, "login");
       const found = await parsed(answer, "login", tokens.parse);

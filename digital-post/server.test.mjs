@@ -246,9 +246,14 @@ test("a login must be finished within a quarter of an hour", async () => {
 });
 
 test("a code that Digital Post refuses, and a login that is still going when it is down", async () => {
-  const { call, post } = await start({ connected: false });
+  const { call, post, log } = await start({ connected: false });
   const begin = async () => post.mitId((await call("start_login")).data.url);
   assert.deepEqual((await call("finish_login", { ...(await begin()), code: "wrong" })).data, { error: "login_failed" });
+  for (const [said, cause] of [[{ error: "invalid_client" }, "login answered 400 invalid_client"], [{}, "login answered 400"], [{ error: "Example Person" }, "login answered 400"]]) {
+    post.replies[TOKEN] = [400, said];
+    await call("finish_login", await begin());
+    assert.equal(JSON.parse(log.at(-1)).cause, cause);
+  }
   post.replies[TOKEN] = [503, {}];
   assert.deepEqual((await call("finish_login", await begin())).data, { error: "service_unavailable" });
 });

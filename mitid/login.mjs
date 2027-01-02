@@ -53,6 +53,7 @@ const RETRY = "#mitid-retry-button"; // what MitID shows after an error when one
 
 // NemLog-in asks who somebody logs in as, when they also can for a company. Seen by other projects, at /loginoption.
 const IDENTITY = "a[data-loginoptions]";
+const COMPANY = /\bcvr\b|(?<!\d)\d{8}(?!\d)|(?<![\p{L}\d])(aps|ivs|a\/s|i\/s|k\/s|p\/s|[af]\.?m\.?b\.?a|s\.?m\.?b\.?a|holding)(?![\p{L}\d])/iu;
 
 const AGREE = "#mitid-accept-terms-check"; // the box before the button
 const ACCEPT = "#mitid-accept-terms-button";
@@ -182,11 +183,13 @@ export function ownIdentity(found) {
     } catch {
       // the log then has no names
     }
-    return { private: /\bprivat(person)?\b/i.test(text), company: /\bcvr\b|(?<!\d)\d{8}(?!\d)/i.test(text), names };
+    return { private: /\bprivat(person)?\b/i.test(text), company: COMPANY.test(text), names };
   });
-  const only = (is) => (shape.filter(is).length === 1 ? shape.findIndex(is) : -1);
-  const said = shape.some((one) => one.private);
-  return { shape, own: shape.length === 1 ? 0 : only(said ? (one) => one.private : (one) => !one.company) };
+  const same = (a, b) => a.text === b.text && a.options === b.options; // the same one can be there twice
+  const people = shape.flatMap(({ company }, i) => (company || found.findIndex((one) => same(one, found[i])) < i ? [] : [i]));
+  const said = people.filter((i) => shape[i].private);
+  const own = said.length ? said : people;
+  return { shape, own: own.length === 1 ? own[0] : -1 };
 }
 
 /**
@@ -207,7 +210,7 @@ async function seen(page, { url, typed, known, secrets }) {
   const classes = await each('[class*="mitid-"]:visible', (all) => all.flatMap((one) => [...one.classList]));
   const buttons = await each("button:visible, input[type=submit]:visible, a[role=button]:visible", (all) => all.map((one) => one.id));
   const fields = await each("input:visible", (all) => all.map((one) => `${one.type}${self === top ? "" : " in a frame"}`));
-  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), buttons: clean(buttons.filter((id) => /^[A-Za-z][A-Za-z_-]{1,45}$/.test(id)), 12), fields: fields.slice(0, 12) };
+  return { host: hostname, path, parts: clean(classes.filter((name) => /^mitid-[a-z_-]{1,45}$/.test(name)), 40), buttons: clean(buttons.filter((id) => /^[a-z][A-Za-z_-]{1,45}$/.test(id)), 12), fields: fields.slice(0, 12) };
 }
 
 async function steps({ page, service, credentials, askForCode, askForTerms, accepted, handOver, finish, tries, signal, waitMs, stuckMs, againMs, report, time, onPage }) {
@@ -231,11 +234,16 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
       going = request.url();
       if (service.app && going.split("?")[0] === service.app) ended = new URL(going);
       report.host = new URL(going).hostname; // never the rest of the address
-      if (isHttps(going)) report.way = [...new Set([...(report.way ?? []), report.host])];
+      if (isHttps(going)) report.hosts = [...new Set([...(report.hosts ?? []), report.host])];
       if (typed) return;
       if (service.way && !(going.startsWith("https:") && way.includes(report.host))) strayed ||= going;
       for (const part of new URL(going).pathname.split("/")) known.add(part);
     }
+  });
+  // A page may need something from an address that the gate does not let it have.
+  page.on("requestfailed", (request) => {
+    const url = new URL(request.url());
+    if (isHttps(url.href) && !within(url.hostname, service.allowed)) report.blocked = [...new Set([...(report.blocked ?? []), url.hostname])].slice(0, 12);
   });
   let lastError = null; // from MitID, about what was typed last
   let terms = null; // MitID shows them in place of the next step
@@ -267,7 +275,7 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
   const refused = () => Boolean(strayed) || (failed() && !within(new URL(going).hostname, service.allowed));
   onPage(async () => {
     const wrongWay = refused() || report.step === "start";
-    const after = ["home", "hand_over", "off"].includes(report.step);
+    const after = ["home", "hand_over", "off"].includes(report.step) || (["password", "identity"].includes(report.step) && !onMitid());
     const host = wrongWay ? (typed ? service.allowed : way) : after ? (service.app ?? service.home ?? service.allowed) : service.mitid;
     const url = strayed || (failed() ? going : page.url());
     return { expected: { host, name: service.name }, saw: { ...(await seen(page, { url, typed, known, secrets: Object.values(credentials) })), status: answered.status } };
@@ -422,7 +430,8 @@ async function steps({ page, service, credentials, askForCode, askForTerms, acce
   let chosen = 0;
   /** The person logs in as themselves, and never as a company. */
   async function chooseIdentity() {
-    if (Date.now() - chosen < againMs || !onMitid()) return;
+    if (Date.now() - chosen < 3 * againMs || !onMitid()) return; // it sends a form, so not twice by mistake
+    if (await page.evaluate(() => document.readyState !== "complete").catch(() => true)) return; // all of them must be there
     const all = page.locator(`${IDENTITY}:visible`);
     const found = await all.evaluateAll((each) => each.map((one) => ({ text: one.innerText, options: one.dataset.loginoptions }))).catch(() => []);
     if (!found.length) return;

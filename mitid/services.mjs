@@ -25,7 +25,7 @@ export const SERVICES = {
     logOff: "/login/unsecure/logout.ashx", // what their own button opens. It goes by login.sundhed.dk and back
   },
   // Digital Post and e-Boks have the same login, which is the one of the e-Boks app. ../digital-post makes the address.
-  // The pages have not been seen yet, so there is no `way`. When it has worked once, the log has the way it went.
+  // The pages have not been seen yet, so there is no `way`. When it has worked once, the log has the `hosts`.
   eboks: {
     starts: ["gateway.digitalpost.dk"],
     allowed: ["digitalpost.dk", "e-boks.dk", "e-boks.com", "nemlog-in.dk", "mitid.dk"],
