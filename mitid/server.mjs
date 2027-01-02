@@ -178,7 +178,8 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
           return signal.aborted ? null : askForTerms(given);
         };
         const handOver = async (open) => {
-          if (!(await ready) || signal.aborted) return null;
+          // Once more, because that app can have gone to sleep while the person found the code.
+          if (!(await ready) || signal.aborted || !(await browser.ready(correlation)) || signal.aborted) return null;
           const id = await browser.give(open, correlation);
           if (id && signal.aborted) await browser.drop(correlation);
           return signal.aborted ? null : id;
@@ -232,12 +233,13 @@ export function createServer({ may, run, credentials, check, browser, readTerms 
       if (typeof keep !== "boolean" || (keep && !browser)) return [400];
       if (stop !== undefined && (!keep || !isHttps(stop) || isIn(stop, services[service].allowed))) return [400];
       if (longest !== undefined && !(keep && Number.isInteger(longest) && longest >= 1 && longest <= LONGEST_MAX)) return [400];
+      const minutes = Number.isInteger(answer) && answer >= 1 && answer <= ANSWER_MAX ? answer : ANSWER;
       if (refused >= CODE_TRIES && clock() - refusedAt < REFUSED_MS) return [423];
       const since = (ms) => begun.filter((time) => clock() - time < ms);
       if (LIMITS.some(([most, ms]) => since(ms).length >= most)) return [429];
       begun = since(LIMITS.at(-1)[1]);
       begun.push(clock());
-      now = begin(service, way, keep, terms, Number.isInteger(answer) && answer >= 1 && answer <= ANSWER_MAX ? answer : ANSWER, { ...(start && { start }), ...(stop && { stop }), ...(longest && { longest }) }, correlationId(request));
+      now = begin(service, way, keep, terms, minutes, { ...(start && { start }), ...(stop && { stop }), ...(longest && { longest }) }, correlationId(request));
       return [202, shown(now)];
     }
     const login = now;

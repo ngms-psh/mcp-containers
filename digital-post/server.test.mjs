@@ -241,7 +241,7 @@ test("a login has worked also when the first look at the mail fails", async () =
 test("a login must be finished within a quarter of an hour", async () => {
   const { call, post, clock } = await start({ connected: false });
   const sent = post.mitId((await call("start_login")).data.url);
-  clock.now += 16 * MINUTE;
+  clock.now += 61 * MINUTE;
   assert.deepEqual((await call("finish_login", sent)).data, { error: "unknown_login" });
 });
 

@@ -335,7 +335,8 @@ test("the ID of the phone call is in the log, and the other apps get it too", as
   await call("DELETE", `/login/${one.id}`);
   const two = await call("POST", "/login", { service: "eboks", start: SERVICES.eboks.starts.map((host) => `https://${host}/`)[0] }, id);
   await until(two.id, "done");
-  assert.deepEqual(got, [["DELETE", "/login"], ["POST", "/login"], ["DELETE", "/login"], ["POST", "/finish_login"]].map((call) => [...call, "bcdfghjkmn"]));
+  // It is woken again right before it gets the login.
+  assert.deepEqual(got, [["DELETE", "/login"], ["DELETE", "/login"], ["POST", "/login"], ["DELETE", "/login"], ["POST", "/finish_login"]].map((call) => [...call, "bcdfghjkmn"]));
   assert.deepEqual(log.map((line) => JSON.parse(line).correlation_id), ["bcdfghjkmn", "bcdfghjkmn"]);
 });
 

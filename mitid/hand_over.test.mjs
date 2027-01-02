@@ -217,9 +217,10 @@ test("a login is logged off after the longest time it was given, also while it i
   const { held: short } = await login({ service: "sundhed", keep: true, longest_minutes: 3 });
   const time = await lasts(short);
   assert.ok(time > 1_000 && time < 8_000, `${time} ms`);
-  for (const began = Date.now(); site.session && Date.now() - began < 5_000; ) await new Promise((again) => setTimeout(again, 50)); // it is gone before it is logged off
+  const closed = () => log.findLast((line) => line.includes('"closed"'));
+  for (const began = Date.now(); !closed() && Date.now() - began < 10_000; ) await new Promise((again) => setTimeout(again, 50)); // it is gone before it is logged off
   assert.equal(site.session, false);
-  assert.equal(JSON.parse(log.findLast((line) => line.includes("closed"))).why, "too_long");
+  assert.equal(JSON.parse(closed()).why, "too_long");
 
   const { held: usual } = await login({ service: "sundhed", keep: true }); // the longest is then 120
   await new Promise((again) => setTimeout(again, 5_000));
