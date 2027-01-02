@@ -16,6 +16,7 @@ const KEEP_MS = 300_000; // the result
 const LIMITS = [[3, 60_000], [30, 3_600_000]]; // logins begun, in case a caller goes in circles
 const REFUSED_MS = 600_000; // no login after CODE_TRIES refused codes in a row, because three lock the person's MitID for a while
 const REFUSED = ["wrong_code", "expired_code"];
+const AUTO = "auto"; // without a browser, which is the fallback
 const PAST_CODE = ["password", "home", "hand_over", "off"]; // steps that MitID only gets to with a right code
 
 /** The random ID of the phone call that the caller is in, so that one search finds all that was logged about it. */
@@ -96,11 +97,15 @@ export function postApp(url, resource, env = process.env, { giveMs = 90_000 } = 
   };
 }
 
-/** The ways to log in. None of them ever goes on to another. */
+/** The ways to log in. None of them ever goes on to another by itself, see `goesOn`. */
 export const methods = (always) => ({
   browser: (options) => logIn({ ...always, ...options }),
   http: ({ handOver, finish, ...options }) => logInByHttp({ tunnel: always.tunnel, ...options }),
 });
+
+/** With the way `auto`, a login without a browser can go on with one, once, and only before the person is asked for a code: when a site did
+ *  not answer, or answered in a way that we don't know. Never when it refused, because that is not for us to get around. */
+const goesOn = ({ reason, saw }) => ["no_page", "changed"].includes(reason) && ![401, 403, 429].includes(saw?.status);
 
 /** `run` has the ways to log in by their names, each with everything but the service, the credentials and the code. `browser` can hold a login that stays open. `finish` has,
  *  for each service with `app`, what takes its one-time code. */
@@ -138,12 +143,15 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     const service = { ...services[name], ...more };
     (async () => {
       let result;
+      let used = method === AUTO ? "http" : method;
       try {
         const found = await credentials();
         const ready = keep && found && browser.ready(correlation);
         const { signal } = login.stop;
         // The site may log both off if the login before is ended after the new one is logged on.
+        let asked = false; // from then on it never goes on to another way
         const askWhenReady = async (attempt, last) => {
+          asked = true;
           await ready;
           return signal.aborted ? null : askForCode(attempt, last);
         };
@@ -153,9 +161,12 @@ export function createServer({ may, run, credentials, check, browser, finish = {
           if (id && signal.aborted) await browser.drop(correlation);
           return signal.aborted ? null : id;
         };
-        result = found
-          ? await run[method]({ service, credentials: found, askForCode: askWhenReady, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal })
-          : { ok: false, reason: "no_login" };
+        const logInWith = (way) => run[(used = way)]({ service, credentials: found, askForCode: askWhenReady, handOver: keep ? handOver : undefined, finish: finish[name] && ((code) => finish[name](code, correlation)), tries: login.tries, signal });
+        result = found ? await logInWith(used) : { ok: false, reason: "no_login" };
+        if (method === AUTO && !result.ok && !asked && !signal.aborted && goesOn(result)) {
+          const { ok, ...first } = result;
+          result = { ...(await logInWith("browser")), switched: first }; // the log tells why
+        }
       } catch {
         result = { ok: false, reason: "failed", step: "login" };
       }
@@ -167,16 +178,17 @@ export function createServer({ may, run, credentials, check, browser, finish = {
       login.state = "done";
       login.result = result;
       setTimeout(() => now === login && (now = null), KEEP_MS).unref();
-      log(JSON.stringify({ service: name, method, codes: login.attempt, ...result, ...(result.held && { held: true }), correlation_id: correlation }));
+      Object.assign(login, { method: used });
+      log(JSON.stringify({ service: name, method: used, ...(method === AUTO && { auto: true }), codes: login.attempt, ...result, ...(result.held && { held: true }), correlation_id: correlation }));
     })();
     return login;
   }
 
-  const shown = ({ id, state, attempt, tries, last, result }) => ({
+  const shown = ({ id, state, attempt, tries, last, method, result }) => ({
     id,
     state,
     ...(state === "code" && { attempt, of: tries, last }),
-    ...(result && { ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {}, held: result.held ?? null, error_code: result.errorCode ?? null, site: result.site ?? null }),
+    ...(result && { method, ok: result.ok, reason: result.reason ?? null, logged_off: result.loggedOff ?? null, times: result.times ?? {}, held: result.held ?? null, error_code: result.errorCode ?? null, site: result.site ?? null }),
   });
 
   async function answer(request) {
@@ -187,8 +199,8 @@ export function createServer({ may, run, credentials, check, browser, finish = {
     if (method === "POST" && id === undefined) {
       const { service, method: way = "browser", keep = false, start, stop } = await body(request);
       if (!Object.hasOwn(services, service ?? "")) return [400];
-      if (typeof way !== "string" || !Object.hasOwn(run, way)) return [400];
-      if (way === "http" && (!services[service].http || keep)) return [400];
+      if (typeof way !== "string" || !(way === AUTO || Object.hasOwn(run, way))) return [400];
+      if (way !== "browser" && (!services[service].http || keep)) return [400];
       if (start !== undefined && !isIn(start, services[service].starts ?? [])) return [400];
       if (!start && !services[service].start) return [400];
       if (services[service].app && (keep || !finish[service])) return [400];

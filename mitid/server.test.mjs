@@ -354,7 +354,7 @@ test("each way to log in is only itself", async () => {
 
 test("a way to log in that is not known, or that the service does not have, is refused", async () => {
   const { call, runs } = await start({ browser: {} });
-  for (const more of [{ method: "automatic" }, { method: "toString" }, { method: null }, { method: ["http"] }, { method: "http", keep: true }, { service: "nordea", method: "http", start: "https://enablebanking.com/x" }])
+  for (const more of [{ method: "automatic" }, { method: "toString" }, { method: null }, { method: ["http"] }, { method: "http", keep: true }, { method: "auto", keep: true }, { service: "nordea", method: "auto", start: "https://enablebanking.com/x" }, { service: "nordea", method: "http", start: "https://enablebanking.com/x" }])
     assert.equal((await call("POST", "/login", { service: "sundhed", ...more })).status, 400, JSON.stringify(more));
   assert.equal(runs.length, 0);
 });
@@ -370,4 +370,66 @@ test("refused codes count together, whichever way they were typed", async () => 
     await until(id, "done");
   }
   assert.equal((await call("POST", "/login", { service: "sundhed", method: "http" })).status, 423);
+});
+
+test("a login that may use both goes on with the browser once, before the code", async () => {
+  const stopped = { ok: false, step: "user", times: {} };
+  const cases = [
+    [{ reason: "no_page" }, "browser"],
+    [{ reason: "changed", unexpected: "form", saw: { status: 200 } }, "browser"],
+    ...["program_refused", "locked", "wrong_user", "wrong_address", "terms", "unknown_error", "no_code_display", "ended_by_mitid", "no_network", "failed"].map((reason) => [{ reason }, "http"]),
+    ...[401, 403, 429].map((status) => [{ reason: "changed", saw: { status } }, "http"]),
+  ];
+  for (const [why, used] of cases) {
+    const ran = [];
+    const run = {
+      http: async () => (ran.push("http"), { ...stopped, ...why }),
+      browser: async ({ askForCode }) => (ran.push("browser"), (await askForCode(1, null)) === CODE ? { ok: true, loggedOff: true, step: "off", times: {} } : stopped),
+    };
+    const { call, until, log } = await start({ run });
+    const { id } = await call("POST", "/login", { service: "sundhed", method: "auto" });
+    if (used === "browser") {
+      await until(id, "code");
+      await call("POST", `/login/${id}/code`, { code: CODE });
+    }
+    const done = await until(id, "done");
+    const logged = JSON.parse(log[0]);
+    assert.deepEqual([done.method, done.ok, logged.method, logged.auto, log.length], [used, used === "browser", used, true, 1], JSON.stringify(why));
+    assert.deepEqual(ran, used === "browser" ? ["http", "browser"] : ["http"]);
+    assert.equal(logged.switched?.reason, used === "browser" ? why.reason : undefined);
+  }
+});
+
+test("a login that may use both stays without a browser once the code is asked for, or it is stopped", async () => {
+  for (const stop of [false, true]) {
+    let browsers = 0;
+    const run = {
+      http: async ({ askForCode, signal }) => {
+        if (!stop) await askForCode(1, null);
+        else await new Promise((resolve) => signal.addEventListener("abort", resolve));
+        return { ok: false, reason: "no_page", step: "code", times: {} };
+      },
+      browser: async () => (browsers++, { ok: true, times: {} }),
+    };
+    const { call, until, log } = await start({ run });
+    const { id } = await call("POST", "/login", { service: "sundhed", method: "auto" });
+    if (stop) await call("DELETE", `/login/${id}`);
+    else {
+      await until(id, "code");
+      await call("POST", `/login/${id}/code`, { code: CODE });
+    }
+    await until(id, "done");
+    assert.deepEqual([browsers, log.length], [0, 1]);
+  }
+});
+
+test("a login that goes on with the browser counts as one", async () => {
+  const run = { http: async () => ({ ok: false, reason: "no_page", times: {} }), browser: async () => ({ ok: false, reason: "no_page", times: {} }) };
+  const { call, until } = await start({ run });
+  for (let i = 0; i < 3; i++) {
+    const { status, id } = await call("POST", "/login", { service: "sundhed", method: "auto" });
+    assert.equal(status, 202);
+    assert.equal((await until(id, "done")).method, "browser");
+  }
+  assert.equal((await call("POST", "/login", { service: "sundhed", method: "auto" })).status, 429);
 });
