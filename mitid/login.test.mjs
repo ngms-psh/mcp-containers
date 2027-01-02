@@ -521,3 +521,27 @@ test("the one-time code is not taken before the person has logged in", async () 
   assert.equal(result.ok, false);
   assert.equal(given.length, 0);
 });
+
+test("new terms are for the person to accept, and then the login goes on", async () => {
+  const at = { user: () => site.parts.newTerms("terms-and-conditions"), code: () => site.parts.newTerms("privacy-policy", { box: false }) };
+  site.pages[`${MITID}/user`] = at.user;
+  const asked = [];
+  const askForTerms = async (terms) => (asked.push(terms.kind, terms.link), true);
+  let accepted = 0;
+  const result = await login([CODE], { askForTerms, accepted: () => accepted++ });
+  assert.equal(accepted, 1);
+  assert.deepEqual([result.ok, result.terms, asked], [true, ["terms-and-conditions"], ["terms-and-conditions", "https://www.mitid.dk/vilkaar"]]);
+  site.accepted = [];
+  site.pages[`${MITID}/user`] = at.code;
+  assert.deepEqual([(await login([CODE], { askForTerms })).ok, site.accepted], [true, ["privacy-policy"]]);
+});
+
+test("terms are never accepted without a yes, or when nobody can be asked", async () => {
+  site.pages[`${MITID}/user`] = () => site.parts.newTerms("terms-and-conditions");
+  for (const askForTerms of [undefined, async () => false, async () => null]) {
+    const result = await login([CODE], { askForTerms });
+    assert.deepEqual([result.reason, result.asked, site.accepted], ["terms", [], []]);
+  }
+  site.ended = true;
+  assert.equal((await login([CODE], { askForTerms: async () => true })).reason, "expired");
+});

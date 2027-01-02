@@ -37,7 +37,7 @@ function exchange(password, randomA) {
 export function mitidApi(site, { user, password }) {
   const fresh = { step: "TOKEN", chosen: false, error: null, key: null };
   const now = { ...fresh };
-  Object.assign(site, { combinations: ["S1", "S3"], refusals: {}, tokens: 0, passwords: 0, authorized: false });
+  Object.assign(site, { combinations: ["S1", "S3"], refusals: {}, tokens: 0, passwords: 0, authorized: false, terms: [], termsAt: "TOKEN", accepted: [] });
   const json = (value, status = 200) => ({ html: JSON.stringify(value), status });
   const authenticator = (type) => ({
     authenticatorType: type,
@@ -70,12 +70,19 @@ export function mitidApi(site, { user, password }) {
       return sent.identityClaim === user ? json({}) : json({ errorCode: "control.identity_not_found", message: user }, 400);
     },
     [`${CORE}/v2/authentication-sessions/${AUTHENTICATION}/next`]: (_, { json: sent }) => {
+      if (site.terms.length && now.step === site.termsAt) return json({ terms: site.terms[0] });
       if (sent.combinationId === "S1") now.chosen = true;
       const errors = now.error && !site.silent ? [now.error] : [];
       now.error = null;
       if (now.step === "DONE") return json({ errors, nextSessionId: "final-secret" });
       const type = now.step === "TOKEN" && !now.chosen ? "APP" : now.step;
       return json({ errors, combinations: site.combinations.map((id) => ({ id, combinationItems: [{ name: id === "S1" ? "Kodeviser" : "App" }] })), nextAuthenticator: authenticator(type), ...site.next });
+    },
+    [`${CORE}/v1/authentication-sessions/${AUTHENTICATION}/legaldocument`]: (_, { json: sent, method }) => {
+      if (site.ended) return json({ errorCode: "control.session", message: user, userMessage: { supportErrorId: "CCL002" } }, 400);
+      if (method !== "PUT" || sent.documentType !== site.terms[0]?.type) return json({}, 400);
+      site.accepted.push(site.terms.shift().type);
+      return { html: "", status: 204 };
     },
     [`www.mitid.dk/mitid-code-token-auth/v1/authenticator-sessions/${CODE_ID}/codetoken-init`]: init(Buffer.from("flow-TOKEN-secret").toString("hex")),
     [`www.mitid.dk/mitid-code-token-auth/v1/authenticator-sessions/${CODE_ID}/codetoken-prove`]: (_, { json: sent }) => {
@@ -102,6 +109,14 @@ export function mitidApi(site, { user, password }) {
     },
   };
 }
+/** New terms, as MitID sends them. The words are made up. */
+export const TERMS = {
+  type: "terms-and-conditions",
+  title: { text: "Nye hemmelige vilkår" },
+  summary: "Du må ikke dele din kode.\nMitID kan blive spærret.",
+  link: { url: "https://www.mitid.dk/vilkaar", text: "Læs dem" },
+  consentText: { text: "Jeg accepterer", textAria: "Jeg accepterer vilkårene" },
+};
 /** What the page with the login gives when it is sent. */
 export const assertion = (sent) =>
   sent.MitIDAuthCode === "authorization-secret" && sent.MitIDUseConfirmed === "True"

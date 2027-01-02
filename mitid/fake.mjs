@@ -8,7 +8,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { assertion, mitidApi } from "./fake_api.mjs";
+import { assertion, mitidApi, TERMS } from "./fake_api.mjs";
 
 export const USER = "opdigtet-bruger";
 export const PASSWORD = "Opdigtet+kode%ord 9";
@@ -62,9 +62,25 @@ export async function fakeSite() {
     return `${top()}<h2 class=mitid-core-authenticator__header>Engangskode</h2><div id=box></div><a href=/skift>Skift MitID identifikationsmiddel</a>
       <script>fetch("${NEXT}?error=${code}", { method: "POST" }).then((answer) => answer.text()).then(() => (document.getElementById("box").innerHTML = ${JSON.stringify(shown)}))</script>`;
   };
+  /** New terms in place of the next step, with a button that can only be pressed when the box is ticked. */
+  const newTerms = (given, { box: has = true } = {}) => `${top()}<div class=mitid-core-terms>Koden er forkert. MitID kan være spærret. Bruger-id, engangskode, adgangskode.</div>
+    ${has ? '<label for=mitid-accept-terms-check><input id=mitid-accept-terms-check type=checkbox style="opacity:0;position:absolute" onchange="document.getElementById(`mitid-accept-terms-button`).disabled = !this.checked">Ja</label>' : ""}
+    <button id=mitid-accept-terms-button ${has ? "disabled" : ""}>Fortsæt</button><script>
+    const next = () => fetch("${NEXT}?terms=${given}", { method: "POST" }).then((answer) => answer.json());
+    next();
+    document.getElementById("mitid-accept-terms-button").onclick = async () => {
+      const sent = await fetch("${NEXT.replace("/v2/", "/v1/").replace("/next", "/legaldocument")}", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentType: "${given}" }) });
+      if (sent.ok && !(await next()).terms) location = "/igen";
+    };</script>`;
   const page = {
+    "www.mitid.dk/vilkaar": () => `<nav>Menu</nav><main><h1>Vilk&#xE5;r</h1><script>x</script><p>Koden er <b>kun</b> din.</p></main>`,
     "nemlog-in.mitid.dk/igen": () => code(""),
-    [`nemlog-in.mitid.dk${NEXT}`]: (_, { query }) => JSON.stringify({ errors: [{ errorCode: query.get("error"), message: "Example Person", userMessage: { supportErrorId: "TOK123" } }] }),
+    [`nemlog-in.mitid.dk${NEXT.replace("/v2/", "/v1/").replace("/next", "/legaldocument")}`]: (_, { json }) => {
+      if (site.ended) return { html: JSON.stringify({ userMessage: { supportErrorId: "CCL002" } }), status: 400 };
+      site.accepted.push(json.documentType);
+      return { html: "{}" };
+    },
+    [`nemlog-in.mitid.dk${NEXT}`]: (_, { query }) => query.get("terms") ? JSON.stringify(site.accepted.includes(query.get("terms")) ? {} : { terms: { ...TERMS, type: query.get("terms") } }) : JSON.stringify({ errors: [{ errorCode: query.get("error"), message: "Example Person", userMessage: { supportErrorId: "TOK123" } }] }),
     "www.sundhed.dk/login/unsecure/logon.ashx": () => ({ to: "https://login.nemlog-in.dk/" }),
     "login.nemlog-in.dk/": () => ({ to: `${MITID}/login/mitid` }),
     // The button is at MitID's own address, on a page that does not say which site the login is to.
@@ -156,7 +172,7 @@ export async function fakeSite() {
     if (about.moved) site.onMoved?.();
     const made = (site.pages[host + path] ?? page[host + path])?.(sent, about);
     if (made?.to) return response.writeHead(303, { Location: made.to }).end();
-    response.writeHead(made?.status ?? (made == null ? 404 : 200), { "Content-Type": "text/html; charset=utf-8", ...(made?.cookie && { "Set-Cookie": made.cookie }) });
+    response.writeHead(made?.status ?? (made == null ? 404 : 200), { "Content-Type": made?.type ?? "text/html; charset=utf-8", ...(made?.cookie && { "Set-Cookie": made.cookie }) });
     response.end(made?.html ?? made ?? "");
   });
   rmSync(dir, { recursive: true });
@@ -170,7 +186,7 @@ export async function fakeSite() {
   });
   for (const server of [web, tunnel]) await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
   return Object.assign(site, {
-    parts: { user, code, password, box, top, codeForm, passwordForm },
+    parts: { user, code, password, box, newTerms, top, codeForm, passwordForm },
     tunnel: `http://127.0.0.1:${tunnel.address().port}`,
     close() {
       for (const server of [web, tunnel]) server.close(), server.closeAllConnections();

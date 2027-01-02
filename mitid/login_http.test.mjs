@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
 import { CODE, fakeSite, PASSWORD, USER } from "./fake.mjs";
+import { TERMS } from "./fake_api.mjs";
 import { REASONS } from "./login.mjs";
 import { logInByHttp } from "./login_http.mjs";
 import { SERVICES } from "./services.mjs";
@@ -165,4 +166,41 @@ test("when the site is down it says so, and a login that worked has still worked
   site.pages["nemlog-in.mitid.dk/login/mitid/initialize"] = () => ({ html: "", status: 503 });
   const down = await login();
   assert.deepEqual([down.reason, down.asked], ["no_page", []]);
+});
+
+test("new terms are for the person to accept, and then the login goes on", async () => {
+  for (const termsAt of ["TOKEN", "PASSWORD", "DONE"]) {
+    Object.assign(site, { terms: [TERMS, { ...TERMS, type: "privacy-policy" }], termsAt, accepted: [] });
+    const asked = [];
+    const result = await login([CODE], { askForTerms: async (terms) => (asked.push(terms), true) });
+    assert.deepEqual([result.ok, result.terms], [true, ["terms-and-conditions", "privacy-policy"]], termsAt);
+    assert.deepEqual(site.accepted, ["terms-and-conditions", "privacy-policy"]);
+    const { title, summary, consent, link } = asked[0];
+    assert.deepEqual([title, summary, consent, link], [TERMS.title.text, TERMS.summary, "Jeg accepterer", TERMS.link.url]);
+  }
+});
+
+test("terms are never accepted without a yes, or when nobody can be asked", async () => {
+  for (const yes of [false, null, undefined, "ja"]) {
+    site.terms = [TERMS];
+    const result = await login([CODE], { askForTerms: async () => yes });
+    assert.deepEqual([result.reason, result.asked, site.accepted], ["terms", [], []]);
+  }
+  assert.equal((await login()).reason, "terms");
+  assert.deepEqual(site.accepted, []);
+});
+
+test("terms that we do not know, or that come again, stop the login", async () => {
+  const askForTerms = async () => true;
+  for (const type of [undefined, "<b>", 7]) {
+    site.terms = [{ ...TERMS, type }];
+    assert.deepEqual(Object.values(await login([CODE], { askForTerms })).includes("changed"), true);
+  }
+  site.terms = [TERMS, TERMS];
+  assert.equal((await login([CODE], { askForTerms })).reason, "changed");
+});
+
+test("the log tells when the login ended while the person was asked", async () => {
+  Object.assign(site, { terms: [TERMS], ended: true });
+  assert.equal((await login([CODE], { askForTerms: async () => true })).reason, "expired");
 });

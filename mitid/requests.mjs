@@ -70,8 +70,8 @@ export class Cookies {
   }
 }
 
-const NAMES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-const decoded = (text) =>
+const NAMES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+export const decoded = (text) =>
   text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,4}));/gi, (all, hex, number, name) => {
     const point = hex ? parseInt(hex, 16) : Number(number);
     return name ? (NAMES[name.toLowerCase()] ?? all) : point <= 0x10ffff ? String.fromCodePoint(point) : all;
@@ -119,7 +119,8 @@ export function client({ gate, allowed, may, signal, trust, ms = 20_000 }) {
         response.on("error", (error) => reject(noAnswer(error)));
         response.on("end", () => {
           cookies.keep(url, response.headers["set-cookie"] ?? [], allowed);
-          resolve({ url, status: response.statusCode, to: response.headers.location, text: Buffer.concat(parts).toString("utf8") });
+          const body = Buffer.concat(parts);
+          resolve({ url, status: response.statusCode, to: response.headers.location, type: response.headers["content-type"], body, text: body.toString("utf8") });
         });
       });
       request.on("error", (error) => reject(noAnswer(error)));
